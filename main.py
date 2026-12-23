@@ -1,4 +1,4 @@
-"""Command-line entry point for NPU SDC Lab."""
+"""Standalone entry point for the Ascend NPU-Burn model stress test patch."""
 from sdc_lab.runner import main
 
 

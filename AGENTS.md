@@ -1,4 +1,6 @@
-# NPU SDC Lab 代跑任务单
+# MindCluster-AscendNPUBurn-ModelStress-Patch 代跑任务单
+
+实验仓库为 [qq_18720559/MindCluster-AscendNPUBurn-ModelStress-Patch](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress-Patch)。这是面向 [Ascend/MindCluster-AscendNPUBurn](https://gitcode.com/Ascend/MindCluster-AscendNPUBurn) 的模型级压测补丁，当前独立运行。请在实验仓库执行以下任务，保留目标机已有的上游项目和算子压测环境。
 
 你是目标机上的执行 Agent。用户要在已有算子级 SDC 压测容器内，用指定的 Ascend 910B2C 故障卡运行单卡模型级自比较。请直接执行用户委托的阶段，保存证据，给出简短中文结论。不要只复述本文。用户指定的卡、容器、时长和停止条件优先。
 
@@ -13,7 +15,7 @@
 3. 运行需要 `main.py` 和整个 `sdc_lab/`。优先用已有宿主机挂载目录。否则在宿主机进入仓库根目录，设 `C` 为确认的容器名，执行下列命令并记住 `WORK` 和 `OUT` 的值。
 
 ```bash
-WORK=$(docker exec "${C:?}" mktemp -d /tmp/npu-sdc-lab.XXXXXXXX)
+WORK=$(docker exec "${C:?}" mktemp -d /tmp/ascendnpuburn-modelstress.XXXXXXXX)
 OUT=$(mktemp -d "$PWD/npu-sdc-results.XXXXXXXX")
 printf 'container_work=%s host_output=%s\n' "$WORK" "$OUT"
 docker cp main.py "$C:$WORK/main.py"

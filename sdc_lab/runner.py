@@ -13,7 +13,7 @@ from .report import Report, now
 
 
 def parse(argv=None):
-    p = argparse.ArgumentParser(description='NPU SDC Lab')
+    p = argparse.ArgumentParser(description='MindCluster-AscendNPUBurn-ModelStress-Patch')
     p.add_argument('--model', choices=sorted(MODELS), default='simplified_qwen3')
     p.add_argument('--list-models', action='store_true', help='List registered models and exit')
     modes = p.add_mutually_exclusive_group()

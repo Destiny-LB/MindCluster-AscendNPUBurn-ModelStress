@@ -1,6 +1,8 @@
-# NPU SDC Lab
+# MindCluster-AscendNPUBurn-ModelStress-Patch
 
-探索昇腾 NPU 上的模型级静默数据错误（SDC）检测。项目独立于 Ascend NPU-Burn，先验证计算路径与检测方法，成熟后再考虑合入上游。当前保留纯 Python 入口，不需要下载权重或安装本项目。
+面向 [Ascend/MindCluster-AscendNPUBurn](https://gitcode.com/Ascend/MindCluster-AscendNPUBurn) 的**模型级压测补丁实验项目**。目标是在现有算子压测之外，利用模型前向、反向和权重梯度的同卡自比较，检测静默数据错误（SDC）。
+
+当前处于独立验证阶段，尚未合入上游。可复用 Ascend NPU-Burn 的容器，直接运行本仓库的 Python 入口，无需修改上游源码或下载预训练权重。待模型用例和检测方法成熟后，再将它们接入上游的用例调度和报告流程。
 
 **代跑 Agent 请先读 [AGENTS.md](AGENTS.md)**。复用已有的 CANN、PyTorch、torch_npu 环境。运行时不需要联网。
 
