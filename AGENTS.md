@@ -6,7 +6,7 @@
 
 ## 先定位代码
 
-当前实验模型为 `simplified_qwen3`。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。此项目独立运行，不修改 Ascend NPU-Burn。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
+可选模型为 `simplified_ds3`（DeepSeek-V3）和 `simplified_qwen3`。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。此项目独立运行，不修改 Ascend NPU-Burn。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
 
 ## 先确定容器和卡
 
@@ -26,15 +26,15 @@ docker cp sdc_lab "$C:$WORK/sdc_lab"
 
 ## 分阶段运行
 
-以下命令在容器内的 Bash 执行。设 `D` 为已核实的逻辑编号，`P` 为物理卡标识，`PY` 可选指定解释器。输出默认在当前目录的 results 下，也可指定已挂载的可写目录。记录每次打印的 Report 路径、退出码和最终状态。每次调用单独建目录。
+以下命令在容器内的 Bash 执行。按用户指定的模型设置 `MODEL`，例如 `MODEL=simplified_ds3`。若要对比两个模型，在同一设备上顺序执行，分别重新构建 probe 数组。设 `D` 为已核实的逻辑编号，`P` 为物理卡标识，`PY` 可选指定解释器。输出默认在当前目录的 results 下，也可指定已挂载的可写目录。记录每次打印的 Report 路径、退出码和最终状态。每次调用单独建目录。
 
 ```bash
 export OMP_NUM_THREADS=2
-probe=("${PY:-python3}" -u main.py --model simplified_qwen3 --device "${D:?}" --label "910B2C-physical-${P:?}" --output "${RESULTS:-./results}")
+probe=("${PY:-python3}" -u main.py --model "${MODEL:?}" --device "${D:?}" --label "910B2C-physical-${P:?}" --output "${RESULTS:-./results}")
 "${probe[@]}" --check-env
 ```
 
-仅当退出码为 0 且状态为 `ENV_OK` 才继续。环境检查仅确认设备和接口存在。下一步实际执行前反向、参考稳定性验证及 21 点校验。
+仅当退出码为 0 且状态为 `ENV_OK` 才继续。环境检查仅确认设备和接口存在。下一步实际执行前反向、参考稳定性验证和自比较。核对报告的 model 及 checkpoints，DS3 有 39 个检查点，Qwen3 有 21 个。
 
 ```bash
 "${probe[@]}" --smoke --seq-length 128 512 2048 4096 --seed 2123 2124
@@ -64,4 +64,5 @@ probe=("${PY:-python3}" -u main.py --model simplified_qwen3 --device "${D:?}" --
 - 代码提交、模型名、目标卡及物理到逻辑映射、容器、运行环境、阶段状态。
 - 实际有效时长、完成组数、迭代总数、异常迭代数，区分冒烟与正式压测。
 - 若有异常，给出首次异常时间、Shape、Seed、Step、检查点、BF16 原值与实际值、异或值、三次复算结果。缺失项写明未采集。
+- DS3 重点分开统计 `d_swiglu`、`d_gmm1`、`dW1` 的共现及各自独立出现次数，另列共享专家和 MLA 路径。按每个 Case 的异常迭代数和实际步数计算异常比例。相同种子在两个模型上不代表同一组权重和输入。
 - 结果在宿主机的绝对路径。如受阻，附关键报错与仍缺的信息。
