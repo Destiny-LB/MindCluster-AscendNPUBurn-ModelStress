@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 LIBRARY = Path(__file__).resolve().parents[1] / 'cases'
-SUITES = ('baseline', 'coverage', 'rotation', 'regression')
+SUITES = ('baseline', 'coverage', 'rotation')
 
 
 @dataclass(frozen=True)
@@ -57,6 +57,8 @@ def _unique_keys(pairs):
 
 
 def load_suite(name, spec, suite, root=LIBRARY):
+    if suite not in SUITES:
+        raise ValueError('Unknown suite: %s' % suite)
     path = Path(root) / name / (suite + '.json')
     try:
         data = json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=_unique_keys)

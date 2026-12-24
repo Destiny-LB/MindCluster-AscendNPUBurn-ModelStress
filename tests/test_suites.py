@@ -28,23 +28,32 @@ def identity(case):
 
 
 class LibraryTests(unittest.TestCase):
-    def test_saved_suites_and_regressions(self):
-        for model, expected, counts, pins in (
-            (DENSE, 16, [13]*3, [(128, 2123)]),
-            (QWEN, 32, [17, 17, 17, 18], [(512, 2123), (512, 2124), (2048, 2124)]),
-            (DS3, 33, [17]*4, [(2048, 2124), (4096, 2123)]),
+    def test_saved_suites(self):
+        self.assertEqual(cases.SUITES, ('baseline', 'coverage', 'rotation'))
+        for model, expected, counts in (
+            (DENSE, 16, [13]*3),
+            (QWEN, 32, [17, 17, 17, 18]),
+            (DS3, 33, [17]*4),
         ):
             with self.subTest(model=model):
-                spec = MODELS[model]
-                self.assertEqual(suite(model, 'baseline'), [cases.expand(spec)])
-                fixed, = suite(model, 'regression')
-                self.assertCountEqual(fixed, [cases.expand(spec, [t], [s])[0] for t, s in pins])
+                files = (cases.LIBRARY / model).glob('*.json')
+                self.assertCountEqual([p.stem for p in files], cases.SUITES)
+                self.assertEqual(suite(model, 'baseline'), [cases.expand(MODELS[model])])
                 coverage, = suite(model, 'coverage')
                 self.assertEqual(len(coverage), expected)
                 rounds = suite(model, 'rotation')
                 self.assertEqual(list(map(len, rounds)), counts)
-                for rows in [coverage, *rounds]:
-                    self.assertTrue(set(map(identity, fixed)) <= set(map(identity, rows)))
+
+    def test_unregistered_suite_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / DENSE / 'legacy.json'
+            path.parent.mkdir()
+            row = dict(tokens=128, seed=2123, ffn_width=6144)
+            path.write_text(json.dumps(dict(model=DENSE, suite='legacy', rounds=[[row]])))
+            with self.assertRaisesRegex(ValueError, 'Unknown suite'):
+                cases.load_suite(DENSE, MODELS[DENSE], 'legacy', tmp)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            runner.parse(['--suite', 'legacy'])
 
     def test_orthogonal_cores(self):
         for model in (DENSE, QWEN, DS3):
@@ -110,9 +119,9 @@ class LibraryTests(unittest.TestCase):
                     cases.load_suite(DENSE, MODELS[DENSE], 'coverage', tmp)
 
     def test_shared_duration_and_finite_library(self):
-        for options, expected in [([], [10]*6), (['--duration','23'], [10,10,3]),
-                                  (['--duration','61'], [10]*6+[1])]:
-            args = runner.parse(['--model', 'all', '--suite', 'regression',
+        for options, expected in [([], [10]*24), (['--duration','23'], [10,10,3]),
+                                  (['--duration','241'], [10]*24+[1])]:
+            args = runner.parse(['--model', 'all', '--suite', 'baseline',
                                  '--case-duration', '10', *options])
             report = MagicMock(args=args)
             report.info = dict(measured_s=0, errors=0)
@@ -127,7 +136,7 @@ class LibraryTests(unittest.TestCase):
     def test_multimodel_error_and_report(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(sys, 'argv', ['main.py', '--model', QWEN, DS3, DENSE,
-                                                        '--suite', 'regression', '--smoke', '--output', tmp]))
+                                                        '--suite', 'baseline', '--smoke', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             for spec in MODELS.values():
                 stack.enter_context(patch.object(spec, 'setup', return_value={'missing_ops': []}))
@@ -143,10 +152,10 @@ class LibraryTests(unittest.TestCase):
             plan = json.loads((path/'plan.json').read_text())
             events = [json.loads(s) for s in (path/'events.jsonl').read_text().splitlines()]
             self.assertEqual((info['status'], info['cases'], info['steps'], info['errors']),
-                             ('MISMATCH', 6, 18, 1))
+                             ('MISMATCH', 24, 72, 1))
             self.assertEqual([info['by_model'][m]['errors'] for m in (QWEN, DS3, DENSE)], [1, 0, 0])
             done = [e for e in events if e['kind']=='CASE_DONE']
-            self.assertEqual([e['case_errors'] for e in done], [1, 0, 0, 0, 0, 0])
+            self.assertEqual([e['case_errors'] for e in done], [1] + [0]*23)
             for event, job in zip(done, plan):
                 self.assertEqual({k: event[k] for k in job}, job)
 

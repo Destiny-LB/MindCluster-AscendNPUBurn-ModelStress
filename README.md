@@ -30,22 +30,21 @@ Dense 是无路由的对照用例。固定隐藏维 2048，16 个独立的 Q/K/V
 
 ## 用例库与单卡调度
 
-[用例库](cases/) 收录 910B4 上完成过模型验证的配置。用例筛选在离线实验中完成，正式执行无需 Profiler。每个模型目录包含以下四个 JSON 文件。表中数字为用例执行次数，同一配置可以在不同轮次重复。
+[用例库](cases/) 收录 910B4 上完成过模型验证的配置。用例筛选在离线实验中完成，正式执行无需 Profiler。每个模型目录包含以下三个 JSON 文件。表中数字为用例执行次数，同一配置可以在不同轮次重复。
 
 | `--suite` | 用途 | Dense | Qwen3 | DS3 | 全模型合计 |
 |---|---|---:|---:|---:|---:|
 | `baseline` | 原有长度与种子的组合 | 8 | 8 | 8 | 24 |
 | `coverage` | 一次覆盖实测的调度和选定形状特征 | 16 | 32 | 33 | 81 |
 | `rotation` | 正交表和补充用例，完整执行各自全部轮次 | 39 | 69 | 68 | 176 |
-| `regression` | 910B2C 卡 9 曾出现差异的配置 | 1 | 3 | 2 | 6 |
 
 - Dense 保留 16 组扩展方案，覆盖当时实测的 9 类调度、35 个可行参数对和 84 种逐层余数特征。完整三轮各 13 组，可遍历 33 种配置。
-- 两个 MoE 模型各 32 组覆盖本次四因子实验中的 54 个参数对、27 种长度/专家数/TopK 组合、16 类调度及非空专家负载对应的逻辑 GMM 形状。DS3 加入 4096 Token 回归组。轮换每轮每模型 17 组，Qwen3 第四轮再加一组补齐负载 164、167。
-- 以上是历史实验观察值。硬件、CANN 或框架变化后应重新核验。不能用逻辑形状覆盖率估计故障检出率。回归配置只表示该参数组合曾检出异常。
+- 两个 MoE 模型各 32 组覆盖本次四因子实验中的 54 个参数对、27 种长度/专家数/TopK 组合、16 类调度及非空专家负载对应的逻辑 GMM 形状。DS3 另含一组 4096 Token 的长序列用例。轮换每轮每模型 17 组，Qwen3 第四轮再加一组补齐负载 164、167。
+- 以上是历史实验观察值。硬件、CANN 或框架变化后应重新核验。不能用逻辑形状覆盖率估计故障检出率。
 
 ```bash
 python3 main.py --model all --suite coverage --list-cases
-python3 main.py --model all --suite regression --device "${D:?}" --smoke
+python3 main.py --model all --suite coverage --device "${D:?}" --smoke
 python3 main.py --model all --suite coverage --device "${D:?}" --case-duration 60
 python3 main.py --model simplified_qwen3 simplified_ds3 --suite rotation --round 4 --device "${D:?}"
 ```
