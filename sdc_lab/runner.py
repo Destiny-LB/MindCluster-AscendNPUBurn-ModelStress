@@ -87,7 +87,10 @@ def execute(report):
         return 'ENV_OK'
     once = args.smoke or args.duration is None
     jobs = args.plan if once else itertools.cycle(args.plan)
+    skipped_in_cycle = 0
     for i, job in enumerate(jobs):
+        if i % len(args.plan) == 0:
+            skipped_in_cycle = 0
         seconds = args.case_duration
         if not once:
             left = args.duration - info['measured_s']
@@ -97,9 +100,18 @@ def execute(report):
         report.context = dict(job.describe(), cycle=i // len(args.plan) + 1, case=i + 1)
         status = run_case(MODELS[job.model], job.case, report, seconds=seconds,
                           smoke=args.smoke, stop_on_error=args.stop_on_error)
+        if status == 'UNSTABLE_REFERENCE' and not args.stop_on_error:
+            skipped_in_cycle += 1
+            # Skips do not consume the measured-time budget. Never spin on a bad plan.
+            if not once and skipped_in_cycle == len(args.plan):
+                report.event('NO_MEASURABLE_CASES')
+                break
+            continue
         if status:
             return status
-    return 'MISMATCH' if info['errors'] else 'PASS'
+    if info['skipped_cases']:
+        return 'UNSTABLE_REFERENCE'
+    return 'MISMATCH' if info['total_errors'] else 'PASS'
 
 
 def main():
@@ -116,6 +128,8 @@ def main():
         (report.dir / 'error.log').write_text(trace, encoding='utf-8')
         print(trace, file=sys.stderr)
     report.info.update(status=status, end=now())
-    report.event('END', status=status, errors=report.info['errors'])
+    report.event('END', status=status, errors=report.info['errors'],
+                 reference_errors=report.info['reference_errors'], skipped_cases=report.info['skipped_cases'],
+                 total_errors=report.info['total_errors'])
     return {'ENV_OK': 0, 'PASS': 0, 'MISMATCH': 2, 'UNSTABLE_REFERENCE': 3,
             'INTERRUPTED': 130}.get(status, 1)

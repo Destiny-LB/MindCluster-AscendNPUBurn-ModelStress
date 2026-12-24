@@ -19,8 +19,43 @@ def prepare(spec, device, report):
         raise RuntimeError('Required torch_npu operators missing: %s' % env['missing_ops'])
 
 
+def establish_reference(spec, model, report):
+    """Choose one complete, finite checkpoint set. Only disagreements require C."""
+    a = model.run()
+    b = model.run()
+    bad_a = nonfinite_keys(spec.KEYS, a)
+    bad_b = nonfinite_keys(spec.KEYS, b)
+    ab = differences(spec, a, b)
+    if not (bad_a or bad_b or ab):
+        return a, 'AB'
+
+    # Count the affected case once, even if several checkpoints or pairs disagree.
+    report.count_error(reference=True)
+    for candidate, invalid in [('A', bad_a), ('B', bad_b)]:
+        if invalid:
+            report.event('NONFINITE_REFERENCE', candidate=candidate, keys=invalid)
+    if ab:
+        report.event('REFERENCE_MISMATCH', pair='AB', keys=ab)
+        report.event('DETAIL', pair='AB', differences=[
+            mismatch_details(spec, k, a[k], b[k]) for k in ab])
+
+    c = model.run()
+    bad_c = nonfinite_keys(spec.KEYS, c)
+    if bad_c:
+        report.event('NONFINITE_REFERENCE', candidate='C', keys=bad_c)
+    ac = differences(spec, a, c)
+    bc = differences(spec, b, c)
+    gold, pair = None, None
+    if not (bad_a or bad_c or ac):
+        gold, pair = a, 'AC'
+    elif not (bad_b or bad_c or bc):
+        gold, pair = b, 'BC'
+    report.event('REFERENCE_ARBITRATION', pair=pair, mismatches={'AB': ab, 'AC': ac, 'BC': bc})
+    return gold, pair
+
+
 def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
-    """Return a terminal failure status, or None when the case budget was reached."""
+    """Return a case failure status, or None when the case budget was reached."""
     t, seed = case.tokens, case.seed
     info = report.info
     stats = info['by_model'][report.context['model']]
@@ -28,20 +63,15 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     report.event('INIT')
     model = spec.Model(t, seed, **case.params)
     model.run()
-    gold = model.run()
-    invalid = nonfinite_keys(spec.KEYS, gold)
-    if invalid:
-        report.event('NONFINITE_REFERENCE', keys=invalid)
+    gold, pair = establish_reference(spec, model, report)
+    if gold is None:
+        info['skipped_cases'] += 1
+        stats['skipped_cases'] += 1
+        report.event('CASE_SKIPPED', reason='UNSTABLE_REFERENCE')
         return 'UNSTABLE_REFERENCE'
-    for i in range(5):
-        check = model.run()
-        hits = differences(spec, gold, check)
-        if hits:
-            report.event('REFERENCE_MISMATCH', attempt=i+1, keys=hits)
-            report.event('DETAIL', differences=[mismatch_details(spec, k, gold[k], check[k]) for k in hits])
-            return 'UNSTABLE_REFERENCE'
-        del check
-    report.event('READY', golden_checks=5)
+    if stop_on_error and pair != 'AB':
+        return 'MISMATCH'
+    report.event('READY', reference_runs=2 if pair == 'AB' else 3, pair=pair)
     prev = info['measured_s']
     model_prev = stats['measured_s']
     start = time.monotonic()
@@ -57,8 +87,7 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         info['measured_s'] = prev + elapsed
         stats['measured_s'] = model_prev + elapsed
         if hits:
-            info['errors'] += 1
-            stats['errors'] += 1
+            report.count_error()
             report.event('MISMATCH', keys=hits, case_step=steps)
             pause = time.monotonic()
             report.event('DETAIL', differences=[mismatch_details(spec, k, gold[k], values[k]) for k in hits])
@@ -80,6 +109,7 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
             tick = time.monotonic()
     info['cases'] += 1
     stats['cases'] += 1
-    report.event('CASE_DONE', case_steps=steps, case_errors=info['errors'] - errors_before, elapsed_s=round(elapsed, 3),
+    report.event('CASE_DONE', case_steps=steps, case_reference_errors=int(pair != 'AB'),
+                 case_errors=info['errors'] - errors_before, elapsed_s=round(elapsed, 3),
                  ms_per_step=round(1000 * elapsed / steps, 3), errors=info['errors'])
     return None

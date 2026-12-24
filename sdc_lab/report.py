@@ -8,6 +8,11 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+def counters():
+    return dict(cases=0, steps=0, errors=0, measured_s=0., reference_errors=0,
+                skipped_cases=0, total_errors=0)
+
+
 class Report:
     def __init__(self, args, keys):
         self.args = args
@@ -15,15 +20,20 @@ class Report:
                    datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ'))
         self.dir.mkdir(parents=True)
         print('Report:', self.dir, flush=True)
-        self.info = dict(model=args.model, start=now(), args={k: v for k, v in vars(args).items() if k != 'plan'}, steps=0, errors=0,
-                         measured_s=0., cases=0, status='RUNNING', checkpoints=keys)
+        self.info = dict(model=args.model, start=now(), args={k: v for k, v in vars(args).items() if k != 'plan'},
+                         **counters(), status='RUNNING', checkpoints=keys)
         plan = [job.describe() for job in args.plan]
         (self.dir / 'plan.json').write_text(json.dumps(plan, indent=2), encoding='utf-8')
         self.info['planned_cases'] = len(plan)
         self.info['by_model'] = {
-            name: dict(cases=0, steps=0, errors=0, measured_s=0.) for name in args.models}
+            name: counters() for name in args.models}
         self.context = {}
         self.save()
+
+    def count_error(self, *, reference=False):
+        for stats in (self.info, self.info['by_model'][self.context['model']]):
+            stats['reference_errors' if reference else 'errors'] += 1
+            stats['total_errors'] += 1
 
     def save(self):
         temp = self.dir / 'summary.tmp'

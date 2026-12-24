@@ -5,6 +5,7 @@ import io
 import itertools
 import json
 import os
+from functools import partial
 from pathlib import Path
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from sdc_lab import cases, execution, runner
 from sdc_lab.models import MODELS
+from sdc_lab.report import counters
 
 DENSE = 'simplified_dense'
 QWEN = 'simplified_qwen3'
@@ -124,7 +126,7 @@ class LibraryTests(unittest.TestCase):
             args = runner.parse(['--model', 'all', '--suite', 'baseline',
                                  '--case-duration', '10', *options])
             report = MagicMock(args=args)
-            report.info = dict(measured_s=0, errors=0)
+            report.info = counters()
             calls = []
             def record(spec, case, output, **kwargs):
                 calls.append(kwargs['seconds'])
@@ -145,7 +147,7 @@ class LibraryTests(unittest.TestCase):
             stack.enter_context(patch.object(execution, 'nonfinite_keys', return_value=[]))
             stack.enter_context(patch.object(execution, 'mismatch_details', return_value={}))
             diffs = stack.enter_context(patch.object(execution, 'differences'))
-            diffs.side_effect = lambda *_: ['x'] if diffs.call_count == 6 else []
+            diffs.side_effect = lambda *_: ['x'] if diffs.call_count == 2 else []
             self.assertEqual(runner.main(), 2)
             path, = Path(tmp).iterdir()
             info = json.loads((path/'summary.json').read_text())
@@ -161,6 +163,73 @@ class LibraryTests(unittest.TestCase):
 
 
 class TensorTests(unittest.TestCase):
+    def test_reference_uses_whole_finite_snapshots(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        class Spec:
+            KEYS = ('x', 'grad')
+            DW = ('grad',)
+        def sample(x, w):
+            return dict(x=torch.tensor([x], dtype=torch.bfloat16),
+                        grad=torch.full((1, 4), w, dtype=torch.bfloat16))
+        a, b, c = sample(1, 2), sample(2, 1), sample(1, 1)
+        invalid = sample(float('inf'), 1)
+        for seq, pair, expected in [
+                ([a, b, a], 'AC', a), ([a, b, b], 'BC', b),
+                ([a, b, c], None, None),  # per-key voting would incorrectly choose c
+                ([invalid, b, b], 'BC', b), ([a, invalid, a], 'AC', a),
+                ([a, b, invalid], None, None), ([invalid]*3, None, None)]:
+            model = MagicMock()
+            model.run.side_effect = seq
+            report = MagicMock()
+            chosen, actual = execution.establish_reference(Spec, model, report)
+            self.assertIs(chosen, expected)
+            self.assertEqual(actual, pair)
+            report.count_error.assert_called_once_with(reference=True)
+
+    def test_coverage_smoke_with_reference_faults(self):
+        """Replay the 81-case schedule with tiny CPU tensors and real comparisons."""
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        counter = itertools.count(1)
+
+        def build(spec, *args, **kwargs):
+            case = next(counter)
+            calls = itertools.count(1)
+
+            def run():
+                # First case: no consensus. Second: B and C agree.
+                # Third: transient mismatch in the first measured step.
+                i = next(calls)
+                value = {1: {2: 1, 3: 2}, 2: {2: 1}, 3: {4: 1}}.get(case, {}).get(i, 0)
+                result = {k: torch.zeros(4, dtype=torch.bfloat16) for k in spec.KEYS}
+                result[spec.DW[0]][-1] = value
+                return result
+
+            return MagicMock(run=run)
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(sys, 'argv', [
+                'main.py', '--model', 'all', '--suite', 'coverage', '--smoke', '--output', tmp]))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            for spec in MODELS.values():
+                stack.enter_context(patch.object(spec, 'setup', return_value={'missing_ops': []}))
+                stack.enter_context(patch.object(spec, 'Model', side_effect=partial(build, spec)))
+            self.assertEqual(runner.main(), 3)
+            path, = Path(tmp).iterdir()
+            s = json.loads((path/'summary.json').read_text())
+            events = [json.loads(line) for line in (path/'events.jsonl').read_text().splitlines()]
+            self.assertEqual((s['planned_cases'], s['cases'], s['skipped_cases'], s['steps']), (81, 80, 1, 240))
+            self.assertEqual((s['reference_errors'], s['errors'], s['total_errors']), (2, 1, 3))
+            self.assertEqual([e['pair'] for e in events if e['kind']=='REFERENCE_ARBITRATION'], [None, 'BC'])
+            self.assertEqual([e['case'] for e in events if e['kind']=='CASE_DONE'], list(range(2, 82)))
+            self.assertEqual([e['case'] for e in events if e['kind']=='MISMATCH'], [3])
+            self.assertEqual([e['case'] for e in events if e['kind']=='DETAIL'], [1, 2, 3])
+
     def test_packed_gradient_row_boundaries(self):
         try:
             import torch

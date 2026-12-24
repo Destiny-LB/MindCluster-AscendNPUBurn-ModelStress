@@ -45,13 +45,14 @@ class RunnerTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 runner.parse(['--model', 'example', '--seq-length', '512'])
 
-    def simulate(self, hits=(), extra=()):
+    def simulate(self, hits=(), extra=(), *, nonfinite=(), smoke=True):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             stack.enter_context(patch.dict(runner.MODELS, example=Example))
             stack.enter_context(patch.object(sys, 'argv', [
-                'main.py', '--output', tmp, '--model', 'example', '--smoke', *extra]))
+                'main.py', '--output', tmp, '--model', 'example', *(['--smoke'] if smoke else []), *extra]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            stack.enter_context(patch.object(execution, 'nonfinite_keys', return_value=[]))
+            invalid = stack.enter_context(patch.object(execution, 'nonfinite_keys'))
+            invalid.side_effect = lambda *_: ['value'] if invalid.call_count in nonfinite else []
             stack.enter_context(patch.object(execution, 'mismatch_details', return_value={}))
             diffs = stack.enter_context(patch.object(execution, 'differences', return_value=[]))
             diffs.side_effect = lambda *_: ['value'] if diffs.call_count in hits else []
@@ -90,15 +91,60 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((code, summary['status'], summary['steps']), (1, 'RUNTIME_ERROR', 0))
         self.assertEqual(events[-1]['kind'], 'END')
 
-    def test_unstable_reference_stops(self):
-        code, summary, _ = self.simulate(hits=[1])
-        self.assertEqual((code, summary['status'], summary['steps']), (3, 'UNSTABLE_REFERENCE', 0))
+    def test_clean_pair_needs_no_third_candidate(self):
+        with patch.object(Example.Model, 'run', return_value={'value': 1}) as run:
+            code, summary, events = self.simulate()
+        self.assertEqual(run.call_count, 1 + 2 + 3)  # warmup, reference, smoke
+        self.assertEqual((code, summary['total_errors']), (0, 0))
+        ready, = [e for e in events if e['kind'] == 'READY']
+        self.assertEqual((ready['pair'], ready['reference_runs']), ('AB', 2))
+
+    def test_recovered_reference_is_still_reported(self):
+        for hits, pair in [([1, 3], 'AC'), ([1, 2], 'BC')]:
+            with self.subTest(pair=pair):
+                code, s, events = self.simulate(hits=hits)
+                self.assertEqual((code, s['status'], s['steps']), (2, 'MISMATCH', 3))
+                self.assertEqual((s['reference_errors'], s['errors'], s['total_errors']), (1, 0, 1))
+                self.assertEqual(s['by_model']['example']['reference_errors'], 1)
+                self.assertEqual([e['kind'] for e in events[2:5]],
+                                 ['REFERENCE_MISMATCH', 'DETAIL', 'REFERENCE_ARBITRATION'])
+                self.assertEqual(events[4]['pair'], pair)
+                self.assertEqual(events[-2]['case_reference_errors'], 1)
+
+    def test_unstable_reference_skips_then_continues(self):
+        code, s, events = self.simulate(hits=[1, 2, 3], extra=['--seq-length', '16', '32'])
+        self.assertEqual((code, s['status'], s['steps']), (3, 'UNSTABLE_REFERENCE', 3))
+        self.assertEqual((s['cases'], s['skipped_cases'], s['planned_cases']), (1, 1, 2))
+        self.assertEqual(s['by_model']['example']['skipped_cases'], 1)
+        self.assertEqual([e['tokens'] for e in events if e['kind']=='CASE_SKIPPED'], [16])
+        self.assertEqual([e['tokens'] for e in events if e['kind']=='CASE_DONE'], [32])
+
+    def test_nonfinite_pair_cannot_win(self):
+        code, s, events = self.simulate(nonfinite=[1, 2], hits=[2, 3])
+        self.assertEqual((code, s['steps'], s['skipped_cases'], s['reference_errors']), (3, 0, 1, 1))
+        self.assertEqual([e['candidate'] for e in events if e['kind']=='NONFINITE_REFERENCE'], ['A', 'B'])
+        self.assertIsNone(next(e['pair'] for e in events if e['kind']=='REFERENCE_ARBITRATION'))
+
+    def test_unmeasurable_timed_plan_ends_after_one_cycle(self):
+        code, s, events = self.simulate(hits=range(1, 7), extra=['--duration', '1', '--seed', '7'], smoke=False)
+        self.assertEqual((code, s['steps'], s['skipped_cases'], s['measured_s']), (3, 0, 2, 0))
+        self.assertEqual(events[-2]['kind'], 'NO_MEASURABLE_CASES')
+
+    def test_stop_on_reference_error(self):
+        for hits, code in [([1, 2], 2), ([1, 2, 3], 3)]:
+            actual, s, events = self.simulate(hits=hits, extra=['--stop-on-error', '--seq-length', '16', '32'])
+            self.assertEqual((actual, s['steps'], s['reference_errors']), (code, 0, 1))
+            self.assertEqual([e['tokens'] for e in events if e['kind']=='INIT'], [16])
+
+    def test_reference_and_measured_errors_separate(self):
+        code, s, _ = self.simulate(hits=[1, 2, 4])
+        self.assertEqual((code, s['reference_errors'], s['errors'], s['total_errors']), (2, 1, 1, 2))
 
     def test_transient_mismatch_preserved(self):
-        code, summary, events = self.simulate(hits=[6])
+        code, summary, events = self.simulate(hits=[2])
         self.assertEqual((code, summary['steps'], summary['errors']), (2, 3, 1))
         self.assertEqual(next(e['mismatches'] for e in events if e['kind'] == 'RECHECK'), [[], [], []])
 
     def test_repeated_mismatch_stops(self):
-        code, summary, _ = self.simulate(hits=[6, 7, 8, 9])
+        code, summary, _ = self.simulate(hits=[2, 3, 4, 5])
         self.assertEqual((code, summary['steps'], summary['status']), (2, 1, 'MISMATCH'))

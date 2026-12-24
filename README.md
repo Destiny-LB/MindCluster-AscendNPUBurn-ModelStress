@@ -89,7 +89,13 @@ python3 main.py --model simplified_qwen3 --device "${D:?}" --smoke
 python3 main.py --model simplified_ds3 --device "${D:?}" --smoke
 ```
 
-默认按序列长度和种子 2123、2124 轮换。每组先预热，生成同卡参考并检查有限性，连续 5 次一致才进入测量。每步精确比较激活值和中间梯度，权重梯度按 INT64 位模式全量比较。发现差异后记录现场并复算 3 次。重复、稳定的错误可能污染参考，非确定性也可能产生差异。单次结果不能判定硬件是否健康。
+手动模式默认按序列长度和种子 2123、2124 轮换。每组预热一次，预热结果不参与参考选择。随后执行两次独立的同卡前反向计算 A、B。
+
+1. A、B 的全部检查点均为有限值且对应结果完全一致时，采用 A 作为参考。
+2. 出现差异或非有限值时保留证据，再计算一次 C。若 A 与 C 或 B 与 C 的全部检查点一致且均为有限值，采用这一对中的首份完整结果。不会逐张量拼接参考。即使仲裁成功，本次运行也会报告异常。
+3. 找不到一致且有限的两份结果时，记录 `CASE_SKIPPED`，不计入已完成组数或测量时间，默认继续下一组。指定总时长时，若整个计划循环均无可测用例则结束，避免无限循环。
+
+测量时每步精确比较激活值和中间梯度，权重梯度按 INT64 位模式全量比较。发现差异后记录现场并复算 3 次，三次均有差异时仍终止任务。`--stop-on-error` 在首次异常完成仲裁或复算后停止。重复、稳定的错误可能污染参考，非确定性也可能产生差异。单次结果不能判定硬件是否健康。
 
 下例依次测量 4 个序列长度与 2 个种子的组合，每组 60 秒，总有效测量时间 480 秒。若总时长超过一轮，按相同顺序循环。默认总时长为 3600 秒。
 
@@ -100,14 +106,20 @@ python3 main.py --model simplified_qwen3 --device "${D:?}" \
 
 ## 结果与状态
 
-默认报告写入 `results/<模型名>_npu<逻辑编号>_<UTC时间>/`。每次运行产生一个目录。多模型目录以 `multi` 开头。`plan.json` 保存一遍计划，`summary.json` 的 `planned_cases` 是计划长度，`cases` 是实际完成组数，`by_model` 记录逐模型统计。`events.jsonl` 包含模型、轮次 `round`、轮内序号 `slot`、计划循环次数 `cycle` 及参数。`CASE_DONE.case_errors` 是本组异常迭代数，`errors` 是本次调用累计值。运行时异常另存 `error.log`。实验产物留在本地。
+默认报告写入 `results/<模型名>_npu<逻辑编号>_<UTC时间>/`。每次运行产生一个目录。多模型目录以 `multi` 开头。`plan.json` 保存一遍计划，`summary.json` 的 `planned_cases` 是计划长度，`cases` 是实际完成组数，`by_model` 记录逐模型统计。`events.jsonl` 包含模型、轮次 `round`、轮内序号 `slot`、计划循环次数 `cycle` 及参数。`CASE_DONE.case_errors` 是本组异常迭代数，`errors` 仅累计测量阶段异常迭代。运行时异常另存 `error.log`。实验产物留在本地。
+
+全局及 `by_model` 均记录以下统计。
+
+- `reference_errors` 按进入仲裁的用例次数计数。一次仲裁即使涉及多个检查点也只计一次。`skipped_cases` 是其中未建立参考的次数。跳过的用例没有测量步数，不能当作零异常用例。
+- `total_errors` 为 `reference_errors + errors`，不重复加上跳过次数。测量异常率只用 `errors / steps`，没有测量步数时不计算。
+- `READY.pair` 标明采用的参考对 AB、AC 或 BC。`REFERENCE_ARBITRATION` 记录三对比较的差异键及仲裁结果，`pair=null` 表示无有效参考。参考阶段 `DETAIL` 中的 expected 和 actual 分别来自 A、B，不能据此认定哪次计算正确。
 
 | 退出码 | 状态 | 说明 |
 |---|---|---|
 | 0 | ENV_OK / PASS | 环境入口可用 / 测试窗口内未观测到差异 |
 | 1 | RUNTIME_ERROR | 检查异常堆栈和依赖 |
-| 2 | MISMATCH | 正式比较出现差异。参数解析错误也可能退出 2，请核对报告 |
-| 3 | UNSTABLE_REFERENCE | 参考不稳定或出现非有限值 |
+| 2 | MISMATCH | 参考异常经仲裁恢复，或测量出现差异。参数解析错误也可能退出 2，请核对报告 |
+| 3 | UNSTABLE_REFERENCE | 计划执行结束时存在因未建立参考而跳过的用例，或按首错停止。若发生其他提前终止，另核对 skipped_cases |
 | 130 | INTERRUPTED | 用户中断 |
 
 ## 增加模型
