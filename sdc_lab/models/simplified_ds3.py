@@ -20,9 +20,9 @@ DW = 'dWqa dWqb dWkva dWkvb dWo dWr dW1 dW2 dWs1 dWs2'.split()
 KEYS = FWD + BWD + DW
 
 
-def setup(index, *, bind_device=True):
+def setup(index):
     global torch, tn, device, bf, GMM
-    torch, tn, device, bf, GMM, env = init_moe(index, bind_device=bind_device)
+    torch, tn, device, bf, GMM, env = init_moe(index)
     return env
 
 

@@ -1,4 +1,4 @@
-"""One deterministic case, shared by standalone and Ascend NPU-Burn execution."""
+"""Prepare the selected NPU and execute a deterministic model case."""
 import os
 import platform
 import sys
@@ -7,22 +7,22 @@ import time
 from .compare import differences, mismatch_details, nonfinite_keys
 
 
-def prepare(spec, device, report, *, bind_device=True):
+def prepare(spec, device, report):
     env = dict(arch=platform.machine(), python=sys.version.split()[0],
                visible=os.environ.get('ASCEND_RT_VISIBLE_DEVICES'),
                container_devices=os.environ.get('ASCEND_VISIBLE_DEVICES'))
-    env.update(spec.setup(device, bind_device=bind_device))
+    env.update(spec.setup(device))
     report.info['env'] = env
     report.event('ENV', **env)
     if env['missing_ops']:
         raise RuntimeError('Required torch_npu operators missing: %s' % env['missing_ops'])
 
 
-def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False, case_number=None):
+def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     """Return a terminal failure status, or None when the case budget was reached."""
     t, seed = case.tokens, case.seed
     info = report.info
-    report.context = dict(tokens=t, seed=seed, case=case_number or info['cases'] + 1)
+    report.context = dict(tokens=t, seed=seed, case=info['cases'] + 1)
     report.event('INIT')
     model = spec.Model(t, seed)
     model.run()

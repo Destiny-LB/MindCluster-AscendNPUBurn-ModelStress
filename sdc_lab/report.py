@@ -9,8 +9,7 @@ def now():
 
 
 class Report:
-    def __init__(self, args, keys, *, on_event=None):
-        self.on_event = on_event
+    def __init__(self, args, keys):
         self.args = args
         self.dir = Path(args.output).resolve() / ('%s_npu%d_' % (args.model, args.device) +
                    datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ'))
@@ -32,7 +31,4 @@ class Report:
         with (self.dir / 'events.jsonl').open('a', encoding='utf-8') as fp:
             print(line, file=fp)
         self.save()
-        if self.on_event is None:
-            print(line, flush=True)
-        else:
-            self.on_event(row)
+        print(line, flush=True)

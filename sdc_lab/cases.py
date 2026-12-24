@@ -1,4 +1,4 @@
-"""Portable, JSON-compatible model case definitions for both launchers."""
+"""Validate and expand sequence lengths and seeds into model cases."""
 from dataclasses import dataclass
 
 
@@ -6,9 +6,6 @@ from dataclasses import dataclass
 class ModelCase:
     tokens: int
     seed: int
-
-    def params(self):
-        return dict(dtype='bf16', shape=[1, self.tokens], seed=self.seed)
 
 
 def dimensions(spec, lengths=None, seeds=None, *, smoke=False):

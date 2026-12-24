@@ -5,8 +5,8 @@ REQUIRED = ('npu_grouped_matmul', 'npu_fusion_attention', 'npu_moe_token_permute
             'npu_moe_compute_expert_tokens', 'npu_moe_token_unpermute')
 
 
-def init_moe(index, *, bind_device):
-    torch, tn, device, bf, env = init_npu(index, REQUIRED, bind_device=bind_device)
+def init_moe(index):
+    torch, tn, device, bf, env = init_npu(index, REQUIRED)
 
     def gm(x, w, groups, kind=0):
         return tn.npu_grouped_matmul([x], [w], group_list=groups, split_item=3,

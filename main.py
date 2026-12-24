@@ -1,4 +1,4 @@
-"""Standalone entry point for the Ascend NPU-Burn model stress test patch."""
+"""Single-NPU model stress test entry point."""
 from sdc_lab.runner import main
 
 

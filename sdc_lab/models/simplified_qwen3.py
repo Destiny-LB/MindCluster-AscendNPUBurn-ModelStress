@@ -11,9 +11,9 @@ KEYS = FWD + BWD + DW
 H, E, D, I = 2048, 128, 128, 768
 
 
-def setup(index, *, bind_device=True):
+def setup(index):
     global torch, tn, device, bf, GMM
-    torch, tn, device, bf, GMM, env = init_moe(index, bind_device=bind_device)
+    torch, tn, device, bf, GMM, env = init_moe(index)
     return env
 
 

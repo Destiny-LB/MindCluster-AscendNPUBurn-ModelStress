@@ -1,16 +1,13 @@
-"""BF16 model helpers. Device binding belongs to the selected execution backend."""
+"""Single-NPU initialization and shared BF16 model helpers."""
 import importlib
 
 
-def init_npu(index, required, *, bind_device):
+def init_npu(index, required):
     torch = importlib.import_module('torch')
     tn = importlib.import_module('torch_npu')
     if not torch.npu.is_available() or not 0 <= index < torch.npu.device_count():
         raise RuntimeError('No accessible NPU at container logical index %d' % index)
-    if bind_device:
-        torch.npu.set_device(index)
-    elif torch.npu.current_device() != index:
-        raise RuntimeError('The NPU-Burn worker is bound to a different device')
+    torch.npu.set_device(index)
     torch.use_deterministic_algorithms(True)
     env = dict(device_name=torch.npu.get_device_name(index), torch=torch.__version__,
                torch_npu=getattr(tn, '__version__', 'unknown'),

@@ -11,9 +11,9 @@ KEYS = FWD + BWD + DW
 REQUIRED = ('npu_fusion_attention',)
 
 
-def setup(index, *, bind_device=True):
+def setup(index):
     global torch, tn, device, bf
-    torch, tn, device, bf, env = init_npu(index, REQUIRED, bind_device=bind_device)
+    torch, tn, device, bf, env = init_npu(index, REQUIRED)
     return env
 
 

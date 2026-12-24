@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from sdc_lab import execution, runner
 
@@ -18,8 +18,7 @@ class Example:
     DW = []
 
     @staticmethod
-    def setup(index, *, bind_device):
-        assert bind_device
+    def setup(index):
         return {'missing_ops': []}
 
     class Model:
@@ -65,8 +64,31 @@ class RunnerTests(unittest.TestCase):
     def test_second_model_rotation(self):
         code, summary, events = self.simulate(extra=['--seq-length', '16', '32', '--seed', '3', '5'])
         self.assertEqual((code, summary['model'], summary['steps']), (0, 'example', 12))
+        self.assertEqual([e['case'] for e in events if e['kind'] == 'CASE_DONE'], [1, 2, 3, 4])
         self.assertEqual([(e['tokens'], e['seed']) for e in events if e['kind'] == 'CASE_DONE'],
                          [(16, 3), (16, 5), (32, 3), (32, 5)])
+
+    def test_each_model_binds_requested_device(self):
+        for name, spec in runner.MODELS.items():
+            with self.subTest(model=name), patch.dict(vars(spec)):
+                torch = MagicMock()
+                torch.__version__ = 'mock'
+                torch.autograd.Function = object
+                torch.npu.device_count.return_value = 4
+                with patch.dict(sys.modules, torch=torch, torch_npu=MagicMock()):
+                    env = spec.setup(2)
+                torch.npu.set_device.assert_called_once_with(2)
+                torch.use_deterministic_algorithms.assert_called_once_with(True)
+                self.assertEqual(env['missing_ops'], [])
+
+    def test_device_setup_failure_is_reported(self):
+        with patch.object(Example, 'setup', side_effect=RuntimeError('device unavailable')) as setup:
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                code, summary, events = self.simulate(extra=['--device', '2'])
+        setup.assert_called_once_with(2)
+        self.assertIn('device unavailable', stderr.getvalue())
+        self.assertEqual((code, summary['status'], summary['steps']), (1, 'RUNTIME_ERROR', 0))
+        self.assertEqual(events[-1]['kind'], 'END')
 
     def test_unstable_reference_stops(self):
         code, summary, _ = self.simulate(hits=[1])
