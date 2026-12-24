@@ -1,4 +1,4 @@
-# MindCluster-AscendNPUBurn-ModelStress-Patch
+# MindCluster-AscendNPUBurn-ModelStress
 
 独立的单卡模型级 SDC 压测工具。使用固定输入、随机权重和固定上游梯度，重复计算模型前向、反向和权重梯度，通过同卡自比较检测计算不一致。
 
