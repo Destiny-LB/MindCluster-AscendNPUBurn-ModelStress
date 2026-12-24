@@ -1,5 +1,6 @@
 """Single BF16 DeepSeek-V3-style MoE block. Expanded MLA, no cache or optimizer."""
-from ._moe import init_moe, rms_norm
+from ._common import Checkpoints, rms_norm
+from ._moe import init_moe
 
 LENGTHS = (128, 512, 2048, 4096)
 SMOKE_LENGTH = 512
@@ -19,9 +20,9 @@ DW = 'dWqa dWqb dWkva dWkvb dWo dWr dW1 dW2 dWs1 dWs2'.split()
 KEYS = FWD + BWD + DW
 
 
-def setup(index):
+def setup(index, *, bind_device=True):
     global torch, tn, device, bf, GMM
-    torch, tn, device, bf, GMM, env = init_moe(index)
+    torch, tn, device, bf, GMM, env = init_moe(index, bind_device=bind_device)
     return env
 
 
@@ -107,23 +108,9 @@ class Model:
         return routed + shared
 
     def run(self):
-        results = {}
-
-        def capture(name, tensor):
-            if name in FWD:
-                results[name] = tensor.detach()
-            key = 'd_' + name
-            if key in BWD:
-                def save(grad):
-                    results[key] = grad.detach()
-                tensor.register_hook(save)
-            return tensor
+        capture = Checkpoints(FWD, BWD)
 
         h = self.x + self.attention(capture('norm1', rms_norm(self.x, bf)), capture)
         y = self.experts(capture('norm2', rms_norm(h, bf)), capture)
         out = capture('out', h + y)
-        grads = torch.autograd.grad(out, (self.x,) + self.weights, self.dy)
-        results.update(zip(['dx'] + DW, grads))
-        if results.keys() != set(KEYS):
-            raise RuntimeError('Missing checkpoints %s' % (set(KEYS) - results.keys()))
-        return results
+        return capture.finish(torch, out, self.dy, self.x, self.weights, DW)

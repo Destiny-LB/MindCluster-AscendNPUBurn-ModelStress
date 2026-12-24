@@ -1,13 +1,10 @@
 """Model-neutral case rotation, reference checks and failure handling."""
 import argparse
 import itertools
-import os
-import platform
-import sys
-import time
 import traceback
 
-from .compare import differences, mismatch_details, nonfinite_keys
+from .cases import dimensions, expand
+from .execution import prepare, run_case
 from .models import MODELS
 from .report import Report, now
 
@@ -32,91 +29,31 @@ def parse(argv=None):
         print('\n'.join(sorted(MODELS)))
         p.exit()
     model = MODELS[args.model]
-    if args.seq_length and not set(args.seq_length).issubset(model.LENGTHS):
-        p.error('Supported sequence lengths for %s: %s' % (args.model, model.LENGTHS))
+    try:
+        args.seq_length, args.seed = dimensions(model, args.seq_length, args.seed, smoke=args.smoke)
+    except ValueError as exc:
+        p.error(str(exc))
     if args.device < 0:
         p.error('Device index must be nonnegative')
     if min(args.duration, args.case_duration) < 1:
         p.error('Durations must be positive')
-    args.seq_length = args.seq_length or ([model.SMOKE_LENGTH] if args.smoke else list(model.LENGTHS))
-    args.seed = args.seed or ([2123] if args.smoke else [2123, 2124])
     return args
-
-
-def run_case(report, t, seed, limit):
-    args, info = report.args, report.info
-    report.context = dict(tokens=t, seed=seed, case=info['cases'] + 1)
-    report.event('INIT')
-    spec = MODELS[args.model]
-    model = spec.Model(t, seed)
-    model.run()
-    gold = model.run()
-    invalid = nonfinite_keys(spec.KEYS, gold)
-    if invalid:
-        report.event('NONFINITE_REFERENCE', keys=invalid)
-        return 'UNSTABLE_REFERENCE'
-    for i in range(5):
-        check = model.run()
-        hits = differences(spec, gold, check)
-        if hits:
-            report.event('REFERENCE_MISMATCH', attempt=i+1, keys=hits)
-            report.event('DETAIL', differences=[mismatch_details(spec, k, gold[k], check[k]) for k in hits])
-            return 'UNSTABLE_REFERENCE'
-        del check
-    report.event('READY', golden_checks=5)
-    prev = info['measured_s']
-    start = time.monotonic()
-    tick = start
-    steps = 0
-    while True:
-        values = model.run()
-        hits = differences(spec, gold, values)
-        steps += 1
-        info['steps'] += 1
-        info['measured_s'] = prev + time.monotonic() - start
-        if hits:
-            info['errors'] += 1
-            report.event('MISMATCH', keys=hits, case_step=steps)
-            pause = time.monotonic()
-            report.event('DETAIL', differences=[mismatch_details(spec, k, gold[k], values[k]) for k in hits])
-            retries = []
-            for _ in range(3):
-                retries.append(differences(spec, gold, model.run()))
-            report.event('RECHECK', mismatches=retries)
-            if args.stop_on_error or all(retries):
-                return 'MISMATCH'
-            start += time.monotonic() - pause
-        del values
-        elapsed = time.monotonic() - start
-        info['measured_s'] = prev + elapsed
-        if (steps >= 3 if args.smoke else elapsed >= limit):
-            break
-        if time.monotonic() - tick >= 15:
-            report.event('PROGRESS', case_step=steps, elapsed_s=round(elapsed, 2), errors=info['errors'])
-            tick = time.monotonic()
-    info['cases'] += 1
-    report.event('CASE_DONE', case_steps=steps, elapsed_s=round(elapsed, 3),
-                 ms_per_step=round(1000 * elapsed / steps, 3), errors=info['errors'])
-    return None
 
 
 def execute(report):
     args, info = report.args, report.info
-    info['env'] = dict(arch=platform.machine(), python=sys.version.split()[0],
-                       visible=os.environ.get('ASCEND_RT_VISIBLE_DEVICES'),
-                       container_devices=os.environ.get('ASCEND_VISIBLE_DEVICES'))
-    info['env'].update(MODELS[args.model].setup(args.device))
-    report.event('ENV', **info['env'])
-    if info['env']['missing_ops']:
-        raise RuntimeError('Required torch_npu operators missing')
+    spec = MODELS[args.model]
+    prepare(spec, args.device, report)
     if args.check_env:
         return 'ENV_OK'
-    cases = [(t, s) for t in args.seq_length for s in args.seed]
+    cases = expand(spec, args.seq_length, args.seed)
     for i in range(len(cases)) if args.smoke else itertools.count():
         left = args.duration - info['measured_s']
         if not args.smoke and left <= 0:
             break
-        status = run_case(report, *cases[i % len(cases)], min(args.case_duration, left))
+        status = run_case(spec, cases[i % len(cases)], report,
+                          seconds=min(args.case_duration, left),
+                          smoke=args.smoke, stop_on_error=args.stop_on_error)
         if status:
             return status
     return 'MISMATCH' if info['errors'] else 'PASS'

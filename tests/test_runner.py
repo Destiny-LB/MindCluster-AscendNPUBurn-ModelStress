@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from sdc_lab import runner
+from sdc_lab import execution, runner
 
 
 class Example:
@@ -18,7 +18,8 @@ class Example:
     DW = []
 
     @staticmethod
-    def setup(index):
+    def setup(index, *, bind_device):
+        assert bind_device
         return {'missing_ops': []}
 
     class Model:
@@ -51,9 +52,9 @@ class RunnerTests(unittest.TestCase):
             stack.enter_context(patch.object(sys, 'argv', [
                 'main.py', '--output', tmp, '--model', 'example', '--smoke', *extra]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            stack.enter_context(patch.object(runner, 'nonfinite_keys', return_value=[]))
-            stack.enter_context(patch.object(runner, 'mismatch_details', return_value={}))
-            diffs = stack.enter_context(patch.object(runner, 'differences', return_value=[]))
+            stack.enter_context(patch.object(execution, 'nonfinite_keys', return_value=[]))
+            stack.enter_context(patch.object(execution, 'mismatch_details', return_value={}))
+            diffs = stack.enter_context(patch.object(execution, 'differences', return_value=[]))
             diffs.side_effect = lambda *_: ['value'] if diffs.call_count in hits else []
             code = runner.main()
             report, = Path(tmp).glob('example_*/summary.json')

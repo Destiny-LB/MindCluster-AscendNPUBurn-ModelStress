@@ -1,5 +1,6 @@
 """Single BF16 MoE decoder with fixed upstream gradient and explicit GMM backward."""
-from ._moe import init_moe, rms_norm
+from ._common import Checkpoints, rms_norm
+from ._moe import init_moe
 
 LENGTHS = (128, 512, 2048, 4096)
 SMOKE_LENGTH = 512
@@ -10,9 +11,9 @@ KEYS = FWD + BWD + DW
 H, E, D, I = 2048, 128, 128, 768
 
 
-def setup(index):
+def setup(index, *, bind_device=True):
     global torch, tn, device, bf, GMM
-    torch, tn, device, bf, GMM, env = init_moe(index)
+    torch, tn, device, bf, GMM, env = init_moe(index, bind_device=bind_device)
     return env
 
 
@@ -46,17 +47,7 @@ class Model:
     def run(self):
         t = self.tokens
         wqkv, wo, wr, w1, w2 = self.weights
-        results = {}
-
-        def capture(name, tensor):
-            if name in FWD:
-                results[name] = tensor.detach()
-            key = 'd_' + name
-            if key in BWD:
-                def save(grad):
-                    results[key] = grad.detach()
-                tensor.register_hook(save)
-            return tensor
+        capture = Checkpoints(FWD, BWD)
 
         qkv = capture('norm1', norm(self.x)) @ wqkv
         q, k, v = [capture(name, z).reshape(1, t, -1, D).transpose(1, 2).contiguous()
@@ -76,8 +67,4 @@ class Model:
         expert = capture('expert', GMM.apply(torch.nn.functional.silu(gate) * up, w2, groups))
         y = capture('combine', tn.npu_moe_token_unpermute(expert, idx, probs=p))
         out = capture('out', h + y)
-        grads = torch.autograd.grad(out, (self.x,) + self.weights, self.dy)
-        results.update(zip(['dx'] + DW, grads))
-        if results.keys() != set(KEYS):
-            raise RuntimeError('Missing checkpoints %s' % (set(KEYS) - results.keys()))
-        return results
+        return capture.finish(torch, out, self.dy, self.x, self.weights, DW)
