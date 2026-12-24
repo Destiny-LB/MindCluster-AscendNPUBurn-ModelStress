@@ -9,6 +9,8 @@ BWD = 'dx d_norm1 d_Q d_K d_V d_norm2 d_router d_gmm1'.split()
 DW = 'dWqkv dWo dWr dW1 dW2'.split()
 KEYS = FWD + BWD + DW
 H, E, D, I = 2048, 128, 128, 768
+TOP_K = 8
+PARAMETERS = {'experts': (E, (64, 128, 256)), 'topk': (TOP_K, (2, 4, 8))}
 
 
 def setup(index):
@@ -22,7 +24,8 @@ def norm(t):
 
 
 class Model:
-    def __init__(self, tokens, seed):
+    def __init__(self, tokens, seed, *, experts=E, topk=TOP_K):
+        self.num_experts, self.topk = experts, topk
         self.tokens = tokens
         torch.manual_seed(seed)
         torch.npu.manual_seed(seed)
@@ -30,8 +33,8 @@ class Model:
         def rand(*shape):
             return (torch.randn(*shape, device=device, dtype=bf) * .02).requires_grad_()
 
-        self.weights = (rand(H, 5120), rand(4096, H), rand(H, E),
-                        rand(E, H, I * 2), rand(E, I, H))
+        self.weights = (rand(H, 5120), rand(4096, H), rand(H, experts),
+                        rand(experts, H, I * 2), rand(experts, I, H))
         self.x = torch.randn(tokens, H, device=device, dtype=bf, requires_grad=True)
         self.dy = torch.randn_like(self.x)
         f = torch.arange(tokens).float()[:, None] * (1000000. ** (-torch.arange(0, D, 2).float() / D))
@@ -58,11 +61,11 @@ class Model:
         h = self.x + capture('proj', attn.transpose(1, 2).reshape(t, 4096) @ wo)
         u = capture('norm2', norm(h))
         logits = capture('router', u @ wr)
-        p, ids = logits.float().softmax(-1).topk(8)
+        p, ids = logits.float().softmax(-1).topk(self.topk)
         p = (p / p.sum(-1, keepdim=True)).to(bf)
         z, idx = tn.npu_moe_token_permute(u, ids.int())
         ordered = ids.flatten().sort().values.int()
-        groups = tn.npu_moe_compute_expert_tokens(ordered, E).long()
+        groups = tn.npu_moe_compute_expert_tokens(ordered, self.num_experts).long()
         gate, up = capture('gmm1', GMM.apply(z, w1, groups)).chunk(2, -1)
         expert = capture('expert', GMM.apply(torch.nn.functional.silu(gate) * up, w2, groups))
         y = capture('combine', tn.npu_moe_token_unpermute(expert, idx, probs=p))

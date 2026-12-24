@@ -1,0 +1,16 @@
+{
+  "model": "simplified_dense",
+  "suite": "baseline",
+  "rounds": [
+    [
+      {"tokens": 128, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 128, "seed": 2124, "ffn_width": 6144},
+      {"tokens": 512, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 512, "seed": 2124, "ffn_width": 6144},
+      {"tokens": 2048, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 2048, "seed": 2124, "ffn_width": 6144},
+      {"tokens": 4096, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 4096, "seed": 2124, "ffn_width": 6144}
+    ]
+  ]
+}

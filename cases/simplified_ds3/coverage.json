@@ -1,0 +1,41 @@
+{
+  "model": "simplified_ds3",
+  "suite": "coverage",
+  "rounds": [
+    [
+      {"tokens": 128, "seed": 2123, "experts": 64, "topk": 2},
+      {"tokens": 128, "seed": 2124, "experts": 128, "topk": 4},
+      {"tokens": 128, "seed": 2125, "experts": 256, "topk": 8},
+      {"tokens": 512, "seed": 2125, "experts": 64, "topk": 4},
+      {"tokens": 512, "seed": 2123, "experts": 128, "topk": 8},
+      {"tokens": 512, "seed": 2124, "experts": 256, "topk": 2},
+      {"tokens": 2048, "seed": 2124, "experts": 64, "topk": 8},
+      {"tokens": 2048, "seed": 2125, "experts": 128, "topk": 2},
+      {"tokens": 2048, "seed": 2123, "experts": 256, "topk": 4},
+      {"tokens": 2048, "seed": 2123, "experts": 64, "topk": 4},
+      {"tokens": 2048, "seed": 2125, "experts": 64, "topk": 4},
+      {"tokens": 2048, "seed": 2123, "experts": 64, "topk": 8},
+      {"tokens": 2048, "seed": 2125, "experts": 64, "topk": 8},
+      {"tokens": 2048, "seed": 2123, "experts": 128, "topk": 8},
+      {"tokens": 2048, "seed": 2124, "experts": 128, "topk": 8},
+      {"tokens": 2048, "seed": 2125, "experts": 128, "topk": 8},
+      {"tokens": 2048, "seed": 2124, "experts": 256, "topk": 8},
+      {"tokens": 128, "seed": 2123, "experts": 64, "topk": 4},
+      {"tokens": 128, "seed": 2123, "experts": 64, "topk": 8},
+      {"tokens": 128, "seed": 2123, "experts": 128, "topk": 2},
+      {"tokens": 128, "seed": 2123, "experts": 128, "topk": 8},
+      {"tokens": 128, "seed": 2123, "experts": 256, "topk": 2},
+      {"tokens": 128, "seed": 2123, "experts": 256, "topk": 4},
+      {"tokens": 512, "seed": 2123, "experts": 64, "topk": 2},
+      {"tokens": 512, "seed": 2123, "experts": 64, "topk": 8},
+      {"tokens": 512, "seed": 2123, "experts": 128, "topk": 2},
+      {"tokens": 512, "seed": 2123, "experts": 128, "topk": 4},
+      {"tokens": 512, "seed": 2123, "experts": 256, "topk": 4},
+      {"tokens": 512, "seed": 2123, "experts": 256, "topk": 8},
+      {"tokens": 2048, "seed": 2123, "experts": 64, "topk": 2},
+      {"tokens": 2048, "seed": 2123, "experts": 128, "topk": 4},
+      {"tokens": 2048, "seed": 2123, "experts": 256, "topk": 2},
+      {"tokens": 4096, "seed": 2123, "experts": 256, "topk": 8}
+    ]
+  ]
+}

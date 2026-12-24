@@ -17,7 +17,12 @@ def differences(model, gold, values):
         if a.shape != b.shape or a.dtype != torch.bfloat16 or b.dtype != torch.bfloat16:
             raise RuntimeError('Unexpected shape/dtype at ' + key)
         if key in model.DW:
-            a, b = a.contiguous().view(torch.int64), b.contiguous().view(torch.int64)
+            # Odd Dense widths can end midway through a four-BF16 pack.
+            # Keep original tensors intact for reporting logical coordinates.
+            if a.size(-1) % 4:
+                a, b = a.contiguous().view(-1), b.contiguous().view(-1)
+            packed = torch.int64 if a.numel() % 4 == 0 else torch.int16
+            a, b = a.contiguous().view(packed), b.contiguous().view(packed)
         diffs.append((a != b).any())
     flags = torch.stack(diffs).int().cpu().tolist()
     return [key for key, hit in zip(model.KEYS, flags) if hit]

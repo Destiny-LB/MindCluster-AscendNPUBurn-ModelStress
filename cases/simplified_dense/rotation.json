@@ -1,0 +1,51 @@
+{
+  "model": "simplified_dense",
+  "suite": "rotation",
+  "rounds": [
+    [
+      {"tokens": 127, "seed": 2123, "ffn_width": 6145},
+      {"tokens": 128, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 129, "seed": 2123, "ffn_width": 6143},
+      {"tokens": 511, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 512, "seed": 2123, "ffn_width": 6143},
+      {"tokens": 513, "seed": 2123, "ffn_width": 6145},
+      {"tokens": 2047, "seed": 2123, "ffn_width": 6143},
+      {"tokens": 2048, "seed": 2123, "ffn_width": 6145},
+      {"tokens": 2049, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 513, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 128, "seed": 2123, "ffn_width": 6142},
+      {"tokens": 512, "seed": 2123, "ffn_width": 6146},
+      {"tokens": 2048, "seed": 2123, "ffn_width": 6142}
+    ],
+    [
+      {"tokens": 127, "seed": 2123, "ffn_width": 6143},
+      {"tokens": 128, "seed": 2123, "ffn_width": 6145},
+      {"tokens": 129, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 511, "seed": 2123, "ffn_width": 6145},
+      {"tokens": 512, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 513, "seed": 2123, "ffn_width": 6143},
+      {"tokens": 2047, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 2048, "seed": 2123, "ffn_width": 6143},
+      {"tokens": 2049, "seed": 2123, "ffn_width": 6145},
+      {"tokens": 128, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 513, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 512, "seed": 2123, "ffn_width": 6142},
+      {"tokens": 2048, "seed": 2123, "ffn_width": 6146}
+    ],
+    [
+      {"tokens": 127, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 128, "seed": 2123, "ffn_width": 6143},
+      {"tokens": 129, "seed": 2123, "ffn_width": 6145},
+      {"tokens": 511, "seed": 2123, "ffn_width": 6143},
+      {"tokens": 512, "seed": 2123, "ffn_width": 6145},
+      {"tokens": 513, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 2047, "seed": 2123, "ffn_width": 6145},
+      {"tokens": 2048, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 2049, "seed": 2123, "ffn_width": 6143},
+      {"tokens": 128, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 128, "seed": 2123, "ffn_width": 6146},
+      {"tokens": 512, "seed": 2123, "ffn_width": 6144},
+      {"tokens": 513, "seed": 2123, "ffn_width": 6145}
+    ]
+  ]
+}

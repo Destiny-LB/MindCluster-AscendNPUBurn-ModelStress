@@ -12,7 +12,7 @@
 
 1. 复用已有的 NPU 容器、CANN 初始化方式和支持 torch_npu 的 Python 解释器。查本机已有运行记录、`docker ps`、设备映射和 `npu-smi info`。只读核对容器的设备和挂载信息，避免导出含密钥的完整环境。
 2. 确认宿主机物理卡号、容器可见设备、`ASCEND_VISIBLE_DEVICES`、`ASCEND_RT_VISIBLE_DEVICES` 与 torch_npu 逻辑编号的对应关系。`--device` 只接受容器内逻辑编号。`--label` 仅用于记录物理卡。不得猜测目标为 0 号卡。若目标不唯一或正在跑其他任务，先报告缺失信息或占用情况，不替换目标卡、不终止其他任务。
-3. 部署时复制 `main.py` 和整个 `sdc_lab/`。优先用已有宿主机挂载目录。否则在宿主机进入仓库根目录，设 `C` 为确认的容器名，执行下列命令并记住 `WORK` 和 `OUT` 的值。
+3. 部署时复制 `main.py` 文件以及 `sdc_lab/` 和 `cases/` 两个完整目录。优先用已有宿主机挂载目录。否则在宿主机进入仓库根目录，设 `C` 为确认的容器名，执行下列命令并记住 `WORK` 和 `OUT` 的值。
 
 ```bash
 WORK=$(docker exec "${C:?}" mktemp -d /tmp/modelstress.XXXXXXXX)
@@ -20,33 +20,45 @@ OUT=$(mktemp -d "$PWD/npu-sdc-results.XXXXXXXX")
 printf 'container_work=%s host_output=%s\n' "$WORK" "$OUT"
 docker cp main.py "$C:$WORK/main.py"
 docker cp sdc_lab "$C:$WORK/sdc_lab"
+docker cp cases "$C:$WORK/cases"
 ```
 
-在容器内进入含 main.py 的目录，加载已有 CANN 环境。无需联网、安装包或下载权重。不要改驱动、改镜像、注入故障或修改比较规则。原模型在 910B4 上做过功能验证，910B2C 的兼容性以本次实测为准。
+在容器内进入含 main.py 的目录，加载已有 CANN 环境。无需联网、安装包或下载权重。不要改驱动、改镜像、注入故障或修改比较规则。用例库的 162 组不同配置已在 910B4 上做过前反向自比较验证，910B2C 的兼容性以本次实测为准。
 
 ## 运行模型压测
 
-以下命令在容器内的 Bash 执行。按用户指定的模型设置 `MODEL`，例如 `MODEL=simplified_ds3`。若要对比两个模型，在同一设备上顺序执行，分别重新构建 probe 数组。设 `D` 为已核实的逻辑编号，`P` 为物理卡标识，`PY` 可选指定解释器。输出默认在当前目录的 results 下，也可指定已挂载的可写目录。记录每次打印的 Report 路径、退出码和最终状态。每次调用单独建目录。
+在容器内的 Bash 中设定逻辑编号 D、物理卡标记 P、Python 解释器 PY。记录每次命令、Report 路径、退出码和最终状态。一张卡上顺序执行，使用同一个入口调度多个模型。不得并发占用同一张卡。
+
+- 用户指定覆盖测试时使用 `coverage`，故障回归使用 `regression`，原始矩阵用 `baseline`，正交轮换用 `rotation`。只要求原有手动压测时沿用下方手动模式。基准数据仅来自 910B4，目标机必须先验证。
+- 以下示例展示三个模型的覆盖集。按委托范围设置 models 和 selection 数组。仅测一个模型时，例如 `models=(simplified_ds3)`。全量轮换使用 `selection=(--suite rotation)`。指定轮次用 `selection=(--suite rotation --round 2)`。第 4 轮只含两个 MoE 模型，选择 `models=(simplified_qwen3 simplified_ds3)`。新进程不继承上次轮号。
+- 运行指定套件时不要追加手动参数。如果缺少 cases 文件，先检查部署副本。不要通过删除套件参数或跳过不支持的配置获取 PASS。
 
 ```bash
 export OMP_NUM_THREADS=2
-probe=("${PY:-python3}" -u main.py --model "${MODEL:?}" --device "${D:?}" --label "910B2C-physical-${P:?}" --output "${RESULTS:-./results}")
-"${probe[@]}" --check-env
+models=(all)
+selection=(--suite coverage)
+probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --label "physical-${P:?}" --output "${RESULTS:-./results}")
+"${probe[@]}" "${selection[@]}" --list-cases
+"${probe[@]}" "${selection[@]}" --check-env
 ```
 
-仅当退出码为 0 且状态为 `ENV_OK` 才继续。环境检查仅确认设备和接口存在。下一步实际执行前反向、参考稳定性验证和自比较。核对报告的 model 及 checkpoints，Dense 有 22 个检查点，DS3 有 39 个，Qwen3 有 21 个。
+确认计划与委托一致，且环境检查退出码为 0、状态为 ENV_OK。若只要求环境检查，在此结束。检查接口存在不能替代实际前反向验证。需冒烟时运行同一计划。
 
 ```bash
-"${probe[@]}" --smoke --seq-length 128 512 2048 4096 --seed 2123 2124
+"${probe[@]}" "${selection[@]}" --smoke
 ```
 
-核对 `summary.json` 中 `status=PASS`、`cases=8`、`steps=24`、`errors=0`，同时检查八组 CASE_DONE。若只委托部署或冒烟，到此汇报。若委托持续压测，冒烟通过后执行下一步。默认有效时长 3600 秒，每组 60 秒，按用户指示调整。
+核对 `summary.json`，应满足 PASS、errors=0、cases=planned_cases、steps=3×cases，逐模型核对 by_model。全模型 baseline、coverage、regression 和完整 rotation 分别为 24、81、6、176 组。轮换各轮 47、47、47、35 组。检查点数 Dense 22、DS3 39、Qwen3 21。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
+
+用户要求按用例库正式压测一遍时，冒烟通过后运行下列命令。不要自动附加总时长。若明确指定总时长，追加 `--duration`，所有模型共享预算，可能截断最后一组或重复执行计划。核对实际完成的用例，不能将截短的测量描述为完整覆盖。
 
 ```bash
-"${probe[@]}" --duration "${SECONDS_TOTAL:-3600}" --case-duration "${CASE_SECONDS:-60}"
+"${probe[@]}" "${selection[@]}" --case-duration "${CASE_SECONDS:-60}"
 ```
 
-持续监控至结束。压测计时不含初始化和异常复算，日志时间为 UTC。正式压测默认遇到瞬时异常会记录首个差异、复算三次并继续。若三次复算均出现异常则提前结束。用户要求首错即停时加 `--stop-on-error`。若超时、被中断或进程退出但报告仍为 RUNNING，按未完成处理。
+手动模式将 selection 换成手动参数。原单模型矩阵例为 `selection=(--seq-length 128 512 2048 4096 --seed 2123 2124)`。按上文检查环境、冒烟。手动正式压测默认总时长 3600 秒，每组 60 秒。Dense 可传 --ffn-width，MoE 可传 --experts、--topk，取值见 README。每次修改 models 后重新构造 probe。
+
+计时不含初始化及异常详情与复算，日志时间用 UTC。默认记录异常并复算三次，三次复算均有差异时终止。用户要求首错即停时加 `--stop-on-error`。若超时、被中断或仍显示 RUNNING，按未完成处理。
 
 ## 异常处理
 
@@ -57,12 +69,12 @@ probe=("${PY:-python3}" -u main.py --model "${MODEL:?}" --device "${D:?}" --labe
 
 ## 交付
 
-成功或异常都要取回结果。若使用容器临时目录且按默认路径输出，回到宿主机执行 `docker cp "$C:$WORK/results/." "$OUT/"`。核对宿主机可读的 summary.json、events.jsonl 和可能存在的 error.log。保留原始证据，不向公共仓库上传日志。
+成功或异常都要取回结果。若使用容器临时目录且按默认路径输出，回到宿主机执行 `docker cp "$C:$WORK/results/." "$OUT/"`。核对宿主机可读的 plan.json、summary.json、events.jsonl 和可能存在的 error.log。保留原始证据，不向公共仓库上传日志。
 
 向用户汇报以下内容，未执行的阶段明确标记。
 
 - 代码提交、模型名、目标卡及物理到逻辑映射、容器、运行环境、阶段状态。
 - 实际有效时长、完成组数、迭代总数、异常迭代数，区分冒烟与正式压测。
-- 若有异常，给出首次异常时间、Shape、Seed、Step、检查点、BF16 原值与实际值、异或值、三次复算结果。缺失项写明未采集。
-- DS3 重点分开统计 `d_swiglu`、`d_gmm1`、`dW1` 的共现及各自独立出现次数，另列共享专家和 MLA 路径。按每个 Case 的异常迭代数和实际步数计算异常比例。相同种子在两个模型上不代表同一组权重和输入。
+- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、FFN 宽度或专家数与 TopK、Seed、Step、检查点、BF16 原值与实际值、异或值、三次复算结果。缺失项写明未采集。
+- DS3 重点分开统计 `d_swiglu`、`d_gmm1`、`dW1` 的共现及各自独立出现次数，另列共享专家和 MLA 路径。按每个 CASE_DONE 的 case_errors 与 case_steps 计算异常比例。errors 是全局累计值。相同种子在两个模型上不代表同一组权重和输入。
 - 结果在宿主机的绝对路径。如受阻，附关键报错与仍缺的信息。

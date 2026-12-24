@@ -39,6 +39,20 @@ class DS3Tests(unittest.TestCase):
         (prob * torch.arange(8)).sum().backward()
         self.assertEqual(logits.grad[0].nonzero().flatten().tolist(), selected)
 
+    def test_route_uses_case_experts_and_topk(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        with patch.object(ds, 'torch', torch, create=True):
+            for experts in (64, 128, 256):
+                logits = torch.linspace(-2., 2., experts).expand(3, -1)
+                for k in (2, 4, 8):
+                    weights, ids = ds.route(logits, torch.zeros(experts), k)
+                    self.assertEqual(ids.shape, (3, k))
+                    self.assertEqual(ids[0].tolist(), list(range(experts-1, experts-k-1, -1)))
+                    torch.testing.assert_close(weights.sum(-1), torch.full((3,), ds.ROUTE_SCALE))
+
     def test_rotary_pairs(self):
         try:
             import torch

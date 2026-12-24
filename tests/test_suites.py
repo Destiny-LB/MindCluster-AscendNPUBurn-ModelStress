@@ -1,0 +1,196 @@
+"""Offline library invariants and opt-in NPU functional tests."""
+from collections import Counter
+import contextlib
+import io
+import itertools
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+from sdc_lab import cases, execution, runner
+from sdc_lab.models import MODELS
+
+DENSE = 'simplified_dense'
+QWEN = 'simplified_qwen3'
+DS3 = 'simplified_ds3'
+
+
+def suite(model, name):
+    return cases.load_suite(model, MODELS[model], name)
+
+
+def identity(case):
+    return tuple(sorted(case.describe().items()))
+
+
+class LibraryTests(unittest.TestCase):
+    def test_saved_suites_and_regressions(self):
+        for model, expected, counts, pins in (
+            (DENSE, 16, [13]*3, [(128, 2123)]),
+            (QWEN, 32, [17, 17, 17, 18], [(512, 2123), (512, 2124), (2048, 2124)]),
+            (DS3, 33, [17]*4, [(2048, 2124), (4096, 2123)]),
+        ):
+            with self.subTest(model=model):
+                spec = MODELS[model]
+                self.assertEqual(suite(model, 'baseline'), [cases.expand(spec)])
+                fixed, = suite(model, 'regression')
+                self.assertCountEqual(fixed, [cases.expand(spec, [t], [s])[0] for t, s in pins])
+                coverage, = suite(model, 'coverage')
+                self.assertEqual(len(coverage), expected)
+                rounds = suite(model, 'rotation')
+                self.assertEqual(list(map(len, rounds)), counts)
+                for rows in [coverage, *rounds]:
+                    self.assertTrue(set(map(identity, fixed)) <= set(map(identity, rows)))
+
+    def test_orthogonal_cores(self):
+        for model in (DENSE, QWEN, DS3):
+            rounds = suite(model, 'rotation')
+            triples = set()
+            for rows in rounds:
+                design = []
+                for case in rows:
+                    if model == DENSE:
+                        base = min((128, 512, 2048), key=lambda n: abs(n-case.tokens))
+                        design.append((base, case.tokens-base, case.params['ffn_width']-6144))
+                    elif case.tokens != 4096:
+                        triple = (case.tokens, case.params['experts'], case.params['topk'])
+                        triples.add(triple)
+                        design.append((*triple, case.seed))
+                for i, j in itertools.combinations(range(len(design[0])), 2):
+                    self.assertEqual(len({(row[i], row[j]) for row in design[:9]}), 9)
+            if model == DENSE:
+                self.assertEqual(len(set(map(identity, itertools.chain(*rounds)))), 33)
+            else:
+                self.assertEqual(len(triples), 27)
+
+    def test_instance_parameters_do_not_replace_methods_or_change_defaults(self):
+        for name in (DS3, QWEN):
+            spec = MODELS[name]
+            with self.subTest(model=name), patch.dict(vars(spec), torch=MagicMock(), device='npu:0', bf=None):
+                a = spec.Model(128, 2123, experts=64, topk=2)
+                b = spec.Model(128, 2123)
+                self.assertEqual((a.num_experts, a.topk), (64, 2))
+                self.assertEqual((b.num_experts, b.topk), (256 if name == DS3 else 128, 8))
+                if name == DS3:
+                    self.assertTrue(callable(a.experts))
+
+    def test_plan(self):
+        args = runner.parse(['--model', 'all', '--suite', 'rotation'])
+        self.assertIsNone(args.duration)
+        self.assertEqual(Counter(j.round for j in args.plan), {1: 47, 2: 47, 3: 47, 4: 35})
+        self.assertEqual([j.model for j in args.plan[:6]], list(MODELS)*2)
+        last = runner.parse(['--model', QWEN, DS3, '--suite', 'rotation', '--round', '4'])
+        self.assertEqual(len(last.plan), 35)
+        self.assertEqual(last.plan[-1].describe()['seed'], 2125)
+        args = runner.parse(['--model', DENSE, '--seq-length', '127', '--ffn-width', '6143', '6145'])
+        self.assertEqual(len(args.plan), 4)
+        self.assertEqual(len(runner.parse(['--model', 'all', '--suite', 'coverage']).plan), 81)
+
+    def test_reject_conflicts(self):
+        for args in (['--model', 'all', '--topk', '4'], ['--model', DS3, '--experts', '65'],
+                     ['--model', QWEN, '--topk', '0'], ['--model', QWEN, '--seq-length', '127'],
+                     ['--model', DENSE, '--ffn-width', '0'], ['--suite', 'rotation', '--seed', '1'],
+                     ['--model', DENSE, '--suite', 'rotation', '--round', '4'],
+                     ['--round', '2'], ['--model', QWEN, QWEN]):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                runner.parse(args)
+
+    def test_preflight_invalid_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/DENSE/'coverage.json'
+            path.parent.mkdir()
+            row = dict(tokens=128, seed=2123, ffn_width=6144)
+            for rows in ([], [row, row], [dict(row, seed=True)], [dict(row, typo=2)], [dict(tokens=128)]):
+                path.write_text(json.dumps(dict(model=DENSE, suite='coverage', rounds=[rows])))
+                with self.assertRaises(ValueError):
+                    cases.load_suite(DENSE, MODELS[DENSE], 'coverage', tmp)
+
+    def test_shared_duration_and_finite_library(self):
+        for options, expected in [([], [10]*6), (['--duration','23'], [10,10,3]),
+                                  (['--duration','61'], [10]*6+[1])]:
+            args = runner.parse(['--model', 'all', '--suite', 'regression',
+                                 '--case-duration', '10', *options])
+            report = MagicMock(args=args)
+            report.info = dict(measured_s=0, errors=0)
+            calls = []
+            def record(spec, case, output, **kwargs):
+                calls.append(kwargs['seconds'])
+                output.info['measured_s'] += kwargs['seconds']
+            with patch.object(runner, 'prepare'), patch.object(runner, 'run_case', side_effect=record):
+                self.assertEqual(runner.execute(report), 'PASS')
+            self.assertEqual(calls, expected)
+
+    def test_multimodel_error_and_report(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(sys, 'argv', ['main.py', '--model', QWEN, DS3, DENSE,
+                                                        '--suite', 'regression', '--smoke', '--output', tmp]))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            for spec in MODELS.values():
+                stack.enter_context(patch.object(spec, 'setup', return_value={'missing_ops': []}))
+                stack.enter_context(patch.object(spec, 'Model', return_value=spec))
+                stack.enter_context(patch.object(spec, 'run', return_value={'x': 1}, create=True))
+            stack.enter_context(patch.object(execution, 'nonfinite_keys', return_value=[]))
+            stack.enter_context(patch.object(execution, 'mismatch_details', return_value={}))
+            diffs = stack.enter_context(patch.object(execution, 'differences'))
+            diffs.side_effect = lambda *_: ['x'] if diffs.call_count == 6 else []
+            self.assertEqual(runner.main(), 2)
+            path, = Path(tmp).iterdir()
+            info = json.loads((path/'summary.json').read_text())
+            plan = json.loads((path/'plan.json').read_text())
+            events = [json.loads(s) for s in (path/'events.jsonl').read_text().splitlines()]
+            self.assertEqual((info['status'], info['cases'], info['steps'], info['errors']),
+                             ('MISMATCH', 6, 18, 1))
+            self.assertEqual([info['by_model'][m]['errors'] for m in (QWEN, DS3, DENSE)], [1, 0, 0])
+            done = [e for e in events if e['kind']=='CASE_DONE']
+            self.assertEqual([e['case_errors'] for e in done], [1, 0, 0, 0, 0, 0])
+            for event, job in zip(done, plan):
+                self.assertEqual({k: event[k] for k in job}, job)
+
+
+class TensorTests(unittest.TestCase):
+    def test_packed_gradient_row_boundaries(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        from sdc_lab.compare import differences, mismatch_details
+        class Spec:
+            KEYS = DW = ['grad']
+        for shape in ((2, 6), (3, 5)):
+            ref = torch.zeros(shape, dtype=torch.bfloat16)
+            for pos in ((0, shape[1]-1), (1, 0), (shape[0]-1, shape[1]-1)):
+                got = ref.clone()
+                got[pos] = -0.0
+                self.assertEqual(differences(Spec, {'grad':ref}, {'grad':got}), ['grad'])
+                detail = mismatch_details(Spec, 'grad', ref, got)
+                self.assertEqual((detail['count'], detail['first']['index']), (1, list(pos)))
+
+    @unittest.skipUnless(os.getenv('SUITE_TEST_DEVICE'), 'Set SUITE_TEST_DEVICE for NPU verification')
+    def test_configured_models(self):
+        from sdc_lab.compare import differences, nonfinite_keys
+        for spec in MODELS.values():
+            spec.setup(int(os.environ['SUITE_TEST_DEVICE']))
+        seen = set()
+        for job in itertools.chain.from_iterable(
+                runner.parse(['--model', 'all', '--suite', name]).plan for name in cases.SUITES):
+            key = job.model, identity(job.case)
+            if key in seen:
+                continue
+            seen.add(key)
+            spec, case = MODELS[job.model], job.case
+            with self.subTest(**job.describe()):
+                model = spec.Model(case.tokens, case.seed, **case.params)
+                ref = model.run()
+                if job.model == DENSE:
+                    self.assertEqual(tuple(ref['dWgate_up'].shape), (2048, 2*case.params['ffn_width']))
+                else:
+                    self.assertEqual(ref['dW1'].size(0), case.params['experts'])
+                    self.assertEqual(ref['gmm1'].size(0), case.tokens * case.params['topk'])
+                self.assertEqual(nonfinite_keys(spec.KEYS, ref), [])
+                self.assertEqual(differences(spec, ref, model.run()), [])
+                del model, ref
+        print("Verified distinct parameter sets:", len(seen))

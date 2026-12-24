@@ -1,10 +1,11 @@
-"""Model-neutral case rotation, reference checks and failure handling."""
+"""Single-device, sequential execution of validated multi-model schedules."""
 import argparse
 import itertools
+import json
 import sys
 import traceback
 
-from .cases import dimensions, expand
+from .cases import SUITES, dimensions, expand, load_suite, schedule
 from .execution import prepare, run_case
 from .models import MODELS
 from .report import Report, now
@@ -12,48 +13,89 @@ from .report import Report, now
 
 def parse(argv=None):
     p = argparse.ArgumentParser(description='Single-NPU model stress testing for silent data corruption')
-    p.add_argument('--model', choices=sorted(MODELS), default='simplified_qwen3')
+    p.add_argument('--model', nargs='+', choices=[*sorted(MODELS), 'all'], default=['simplified_qwen3'])
     p.add_argument('--list-models', action='store_true', help='List registered models and exit')
+    p.add_argument('--suite', choices=SUITES, help='Run a saved suite once unless --duration is set')
+    p.add_argument('--round', type=int, help='Select one rotation round (1-based)')
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--check-env', action='store_true')
     modes.add_argument('--smoke', action='store_true', help='3 measured steps per selected case')
+    modes.add_argument('--list-cases', action='store_true', help='Print one schedule as JSON without a device')
     p.add_argument('--device', type=int, default=0, help='Container logical index')
     p.add_argument('--label', default='', help='Optional host/card label for reporting')
-    p.add_argument('--duration', type=int, default=3600, help='Total measurement seconds')
-    p.add_argument('--case-duration', type=int, default=60)
+    p.add_argument('--duration', type=int, help='Total measured seconds across all models (manual default 3600)')
+    p.add_argument('--case-duration', type=int, default=60, help='Measured seconds per case')
     p.add_argument('--seq-length', type=int, nargs='+')
     p.add_argument('--seed', type=int, nargs='+')
+    p.add_argument('--ffn-width', type=int, nargs='+', help='Dense FFN widths')
+    p.add_argument('--experts', type=int, nargs='+', help='Number of routed experts')
+    p.add_argument('--topk', type=int, nargs='+', help='Experts selected per token')
     p.add_argument('--stop-on-error', action='store_true')
     p.add_argument('--output', default='results')
     args = p.parse_args(argv)
     if args.list_models:
         print('\n'.join(sorted(MODELS)))
         p.exit()
-    model = MODELS[args.model]
-    try:
-        args.seq_length, args.seed = dimensions(model, args.seq_length, args.seed, smoke=args.smoke)
-    except ValueError as exc:
-        p.error(str(exc))
+    if 'all' in args.model and args.model != ['all']:
+        p.error('Use --model all alone')
+    if len(set(args.model)) != len(args.model):
+        p.error('Duplicate model')
+    args.models = list(MODELS) if args.model == ['all'] else args.model
+    args.model = args.models[0] if len(args.models) == 1 else 'multi'
     if args.device < 0:
         p.error('Device index must be nonnegative')
-    if min(args.duration, args.case_duration) < 1:
+    if args.case_duration < 1 or (args.duration is not None and args.duration < 1):
         p.error('Durations must be positive')
+    if args.round is not None and args.suite != 'rotation':
+        p.error('--round requires --suite rotation')
+    params = {k: getattr(args, k) for k in ('ffn_width', 'experts', 'topk') if getattr(args, k) is not None}
+    if args.suite and (args.seq_length or args.seed or params):
+        p.error('Saved suites cannot be combined with manual model parameters')
+    if not args.suite and len(args.models) == 1:
+        try:
+            args.seq_length, args.seed = dimensions(
+                MODELS[args.model], args.seq_length, args.seed, smoke=args.smoke)
+        except ValueError as exc:
+            p.error(str(exc))
+    if not args.suite and args.duration is None:
+        args.duration = 3600
+    libraries = {}
+    for name in args.models:
+        spec = MODELS[name]
+        try:
+            if args.suite:
+                libraries[name] = load_suite(name, spec, args.suite)
+            else:
+                libraries[name] = [expand(spec, args.seq_length, args.seed, smoke=args.smoke, **params)]
+            if args.round is not None and not 1 <= args.round <= len(libraries[name]):
+                raise ValueError('Round must be between 1 and %d' % len(libraries[name]))
+        except ValueError as exc:
+            p.error('%s: %s' % (name, exc))
+    args.plan = schedule(libraries, args.round)
+    if args.list_cases:
+        print(json.dumps([job.describe() for job in args.plan], indent=2))
+        p.exit()
     return args
 
 
 def execute(report):
     args, info = report.args, report.info
-    spec = MODELS[args.model]
-    prepare(spec, args.device, report)
+    for name in args.models:
+        report.context = dict(model=name)
+        prepare(MODELS[name], args.device, report)
     if args.check_env:
         return 'ENV_OK'
-    cases = expand(spec, args.seq_length, args.seed)
-    for i in range(len(cases)) if args.smoke else itertools.count():
-        left = args.duration - info['measured_s']
-        if not args.smoke and left <= 0:
-            break
-        status = run_case(spec, cases[i % len(cases)], report,
-                          seconds=min(args.case_duration, left),
+    once = args.smoke or args.duration is None
+    jobs = args.plan if once else itertools.cycle(args.plan)
+    for i, job in enumerate(jobs):
+        seconds = args.case_duration
+        if not once:
+            left = args.duration - info['measured_s']
+            if left <= 0:
+                break
+            seconds = min(seconds, left)
+        report.context = dict(job.describe(), cycle=i // len(args.plan) + 1, case=i + 1)
+        status = run_case(MODELS[job.model], job.case, report, seconds=seconds,
                           smoke=args.smoke, stop_on_error=args.stop_on_error)
         if status:
             return status
@@ -62,7 +104,8 @@ def execute(report):
 
 def main():
     args = parse()
-    report = Report(args, MODELS[args.model].KEYS)
+    keys = {m: MODELS[m].KEYS for m in args.models}
+    report = Report(args, keys[args.model] if len(keys) == 1 else keys)
     try:
         status = execute(report)
     except KeyboardInterrupt:

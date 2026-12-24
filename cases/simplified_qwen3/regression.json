@@ -1,0 +1,11 @@
+{
+  "model": "simplified_qwen3",
+  "suite": "regression",
+  "rounds": [
+    [
+      {"tokens": 512, "seed": 2123, "experts": 128, "topk": 8},
+      {"tokens": 512, "seed": 2124, "experts": 128, "topk": 8},
+      {"tokens": 2048, "seed": 2124, "experts": 128, "topk": 8}
+    ]
+  ]
+}

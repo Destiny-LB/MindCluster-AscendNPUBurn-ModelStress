@@ -11,6 +11,7 @@ QK = NOPE + ROPE
 EXPERTS, WIDTH, TOP_K = 256, 512, 8
 GROUPS, ACTIVE_GROUPS = 8, 4
 ROUTE_SCALE = 2.5
+PARAMETERS = {'experts': (EXPERTS, (64, 128, 256)), 'topk': (TOP_K, (2, 4, 8))}
 
 FWD = ('q_latent kv_latent Q K V proj router ids prob gmm1 swiglu expert '
        'combine shared out').split()
@@ -26,22 +27,23 @@ def setup(index):
     return env
 
 
-def route(logits, bias):
+def route(logits, bias, topk=TOP_K):
     """Select groups by top-two sum. Bias changes eligibility, never mixture weights."""
     scores = logits.float().sigmoid()
-    grouped = (scores.detach() + bias).reshape(-1, GROUPS, EXPERTS // GROUPS)
+    grouped = (scores.detach() + bias).reshape(-1, GROUPS, logits.shape[-1] // GROUPS)
     quality = grouped.topk(2, dim=-1).values.sum(-1)
     chosen = quality.topk(ACTIVE_GROUPS, dim=-1).indices
     active = torch.zeros_like(quality).scatter_(1, chosen, 1.)
     candidates = grouped.masked_fill(active.unsqueeze(-1) == 0, float('-inf'))
-    ids = candidates.flatten(1).topk(TOP_K, dim=-1).indices
+    ids = candidates.flatten(1).topk(topk, dim=-1).indices
     values = scores.gather(1, ids)
     weights = values / values.sum(-1, keepdim=True).clamp_min(1e-20)
     return (weights * ROUTE_SCALE).to(logits.dtype), ids
 
 
 class Model:
-    def __init__(self, tokens, seed):
+    def __init__(self, tokens, seed, *, experts=EXPERTS, topk=TOP_K):
+        self.num_experts, self.topk = experts, topk
         self.tokens = tokens
         torch.manual_seed(seed)
         torch.npu.manual_seed(seed)
@@ -52,14 +54,14 @@ class Model:
         self.weights = (
             rand(H, Q_RANK), rand(Q_RANK, HEADS * QK),
             rand(H, KV_RANK + ROPE), rand(KV_RANK, HEADS * (NOPE + VALUE)),
-            rand(HEADS * VALUE, H), rand(H, EXPERTS),
-            rand(EXPERTS, H, 2 * WIDTH), rand(EXPERTS, WIDTH, H),
+            rand(HEADS * VALUE, H), rand(H, experts),
+            rand(experts, H, 2 * WIDTH), rand(experts, WIDTH, H),
             rand(H, 2 * WIDTH), rand(WIDTH, H),
         )
         self.x = torch.randn(tokens, H, device=device, dtype=bf, requires_grad=True)
         self.dy = torch.randn_like(self.x)
         # Fixed synthetic correction bias. No dynamic load-balancing updates.
-        self.bias = torch.randn(EXPERTS, device=device) * .01
+        self.bias = torch.randn(experts, device=device) * .01
         angles = torch.arange(tokens).float()[:, None] * (10000. ** (-torch.arange(0, ROPE, 2).float() / ROPE))
         self.cos = angles.cos().to(device, bf)
         self.sin = angles.sin().to(device, bf)
@@ -92,13 +94,13 @@ class Model:
 
     def experts(self, u, capture):
         wr, w1, w2, ws1, ws2 = self.weights[5:]
-        p, ids = route(capture('router', u @ wr), self.bias)
+        p, ids = route(capture('router', u @ wr), self.bias, self.topk)
         # All ids 0..255 are exactly representable in BF16. Keep integer ids for dispatch.
         capture('ids', ids.to(bf))
         p = capture('prob', p)
         z, idx = tn.npu_moe_token_permute(u, ids.int())
         ordered = ids.flatten().sort().values.int()
-        groups = tn.npu_moe_compute_expert_tokens(ordered, EXPERTS).long()
+        groups = tn.npu_moe_compute_expert_tokens(ordered, self.num_experts).long()
         gate, up = capture('gmm1', GMM.apply(z, w1, groups)).chunk(2, -1)
         act = capture('swiglu', torch.nn.functional.silu(gate) * up)
         y = capture('expert', GMM.apply(act, w2, groups))

@@ -2,8 +2,10 @@
 from ._common import Checkpoints, init_npu, rms_norm
 
 LENGTHS = (128, 512, 2048, 4096)
+EXTRA_LENGTHS = (127, 129, 511, 513, 2047, 2049)
 SMOKE_LENGTH = 512
 H, HEADS, D, WIDTH = 2048, 16, 128, 6144
+PARAMETERS = {'ffn_width': (WIDTH, range(6142, 6147))}
 FWD = 'Q K V attention proj gate_up swiglu down out'.split()
 BWD = 'dx d_norm1 d_Q d_K d_V d_attention d_norm2 d_gate_up d_swiglu'.split()
 DW = 'dWqkv dWo dWgate_up dWdown'.split()
@@ -18,7 +20,7 @@ def setup(index):
 
 
 class Model:
-    def __init__(self, tokens, seed):
+    def __init__(self, tokens, seed, *, ffn_width=WIDTH):
         self.tokens = tokens
         torch.manual_seed(seed)
         torch.npu.manual_seed(seed)
@@ -26,7 +28,7 @@ class Model:
         def rand(*shape):
             return (torch.randn(*shape, device=device, dtype=bf) * .02).requires_grad_()
 
-        self.weights = (rand(H, 3 * H), rand(H, H), rand(H, 2 * WIDTH), rand(WIDTH, H))
+        self.weights = (rand(H, 3 * H), rand(H, H), rand(H, 2 * ffn_width), rand(ffn_width, H))
         self.x = torch.randn(tokens, H, device=device, dtype=bf, requires_grad=True)
         self.dy = torch.randn_like(self.x)
         angles = torch.arange(tokens).float()[:, None] * (10000. ** (-torch.arange(0, D, 2).float() / D))

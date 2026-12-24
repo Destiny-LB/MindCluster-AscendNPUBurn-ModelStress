@@ -13,6 +13,7 @@ def prepare(spec, device, report):
                container_devices=os.environ.get('ASCEND_VISIBLE_DEVICES'))
     env.update(spec.setup(device))
     report.info['env'] = env
+    report.info['by_model'][report.context['model']]['env'] = env
     report.event('ENV', **env)
     if env['missing_ops']:
         raise RuntimeError('Required torch_npu operators missing: %s' % env['missing_ops'])
@@ -22,9 +23,10 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     """Return a terminal failure status, or None when the case budget was reached."""
     t, seed = case.tokens, case.seed
     info = report.info
-    report.context = dict(tokens=t, seed=seed, case=info['cases'] + 1)
+    stats = info['by_model'][report.context['model']]
+    errors_before = info['errors']
     report.event('INIT')
-    model = spec.Model(t, seed)
+    model = spec.Model(t, seed, **case.params)
     model.run()
     gold = model.run()
     invalid = nonfinite_keys(spec.KEYS, gold)
@@ -41,6 +43,7 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         del check
     report.event('READY', golden_checks=5)
     prev = info['measured_s']
+    model_prev = stats['measured_s']
     start = time.monotonic()
     tick = start
     steps = 0
@@ -49,9 +52,13 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         hits = differences(spec, gold, values)
         steps += 1
         info['steps'] += 1
-        info['measured_s'] = prev + time.monotonic() - start
+        stats['steps'] += 1
+        elapsed = time.monotonic() - start
+        info['measured_s'] = prev + elapsed
+        stats['measured_s'] = model_prev + elapsed
         if hits:
             info['errors'] += 1
+            stats['errors'] += 1
             report.event('MISMATCH', keys=hits, case_step=steps)
             pause = time.monotonic()
             report.event('DETAIL', differences=[mismatch_details(spec, k, gold[k], values[k]) for k in hits])
@@ -65,12 +72,14 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         del values
         elapsed = time.monotonic() - start
         info['measured_s'] = prev + elapsed
+        stats['measured_s'] = model_prev + elapsed
         if (steps >= 3 if smoke else elapsed >= seconds):
             break
         if time.monotonic() - tick >= 15:
             report.event('PROGRESS', case_step=steps, elapsed_s=round(elapsed, 2), errors=info['errors'])
             tick = time.monotonic()
     info['cases'] += 1
-    report.event('CASE_DONE', case_steps=steps, elapsed_s=round(elapsed, 3),
+    stats['cases'] += 1
+    report.event('CASE_DONE', case_steps=steps, case_errors=info['errors'] - errors_before, elapsed_s=round(elapsed, 3),
                  ms_per_step=round(1000 * elapsed / steps, 3), errors=info['errors'])
     return None
