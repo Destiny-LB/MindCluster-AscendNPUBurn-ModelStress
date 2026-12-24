@@ -6,25 +6,41 @@
 
 ## 先定位代码
 
-可选模型为 `simplified_ds3`（DeepSeek-V3）和 `simplified_qwen3`。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。此项目独立运行，不修改 Ascend NPU-Burn。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
+可选模型为 `simplified_dense`（全连接 Transformer）、`simplified_ds3`（DeepSeek-V3）和 `simplified_qwen3`。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。此项目独立运行，不修改 Ascend NPU-Burn。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
 
 ## 先确定容器和卡
 
 1. 复用此前 Ascend NPU-Burn 的容器、CANN 初始化方式和 Python 解释器。查本机已有运行记录、`docker ps`、设备映射和 `npu-smi info`。只读核对容器的设备和挂载信息，避免导出含密钥的完整环境。
 2. 确认宿主机物理卡号、容器可见设备、`ASCEND_VISIBLE_DEVICES`、`ASCEND_RT_VISIBLE_DEVICES` 与 torch_npu 逻辑编号的对应关系。`--device` 只接受容器内逻辑编号。`--label` 仅用于记录物理卡。不得猜测目标为 0 号卡。若目标不唯一或正在跑其他任务，先报告缺失信息或占用情况，不替换目标卡、不终止其他任务。
-3. 运行需要 `main.py` 和整个 `sdc_lab/`。优先用已有宿主机挂载目录。否则在宿主机进入仓库根目录，设 `C` 为确认的容器名，执行下列命令并记住 `WORK` 和 `OUT` 的值。
+3. 部署时复制 `main.py`、`burn_models.py` 和整个 `sdc_lab/`。优先用已有宿主机挂载目录。否则在宿主机进入仓库根目录，设 `C` 为确认的容器名，执行下列命令并记住 `WORK` 和 `OUT` 的值。
 
 ```bash
 WORK=$(docker exec "${C:?}" mktemp -d /tmp/ascendnpuburn-modelstress.XXXXXXXX)
 OUT=$(mktemp -d "$PWD/npu-sdc-results.XXXXXXXX")
 printf 'container_work=%s host_output=%s\n' "$WORK" "$OUT"
 docker cp main.py "$C:$WORK/main.py"
+docker cp burn_models.py "$C:$WORK/burn_models.py"
 docker cp sdc_lab "$C:$WORK/sdc_lab"
 ```
 
 在容器内进入含 main.py 的目录，加载已有 CANN 环境。无需联网、安装包或下载权重。不要改驱动、改镜像、注入故障或修改比较规则。原模型在 910B4 上做过功能验证，910B2C 的兼容性以本次实测为准。
 
-## 分阶段运行
+## 选择执行入口
+
+用户指定 NPU-Burn 原生调度时，按下方原生流程运行。只要求独立测试时，沿用独立流程。使用算子压测容器不代表其中一定已安装 NPU-Burn。不要在同一卡上并发运行两个入口。
+
+### 原生流程
+
+确认已安装上游 wheel，或把 `--burn-root` 指向包含 npu_burn.py 的已构建包目录。核对逻辑设备 D、模型名 MODEL，使用原算子压测的 Python 环境。使用原生流程时不再重复执行独立入口。以下为单模型示例。
+
+```bash
+native=("${PY:-python3}" -u burn_models.py --device "${D:?}" --model "${MODEL:?}" --output "${RESULTS:-./results}")
+"${native[@]}" --smoke --seq-length 128 512 2048 4096 --seed 2123 2124
+```
+
+冒烟通过且用户要求正式压测时，运行 `"${native[@]}" --case-duration "${CASE_SECONDS:-60}"`。默认一轮 8 组，每组测量 60 秒。若用户要求按总时长循环，使用下方独立流程，若同时指定原生调度则先确认轮次。原生入口参数及输出见 README。拷回整个 burn-* 目录，核对 output/report 中的结果表、耗时表和 models 下每个模型的 JSON。记录上游日志路径。检查异常时以进程退出码、错误表和 JSON 为准。
+
+### 独立流程
 
 以下命令在容器内的 Bash 执行。按用户指定的模型设置 `MODEL`，例如 `MODEL=simplified_ds3`。若要对比两个模型，在同一设备上顺序执行，分别重新构建 probe 数组。设 `D` 为已核实的逻辑编号，`P` 为物理卡标识，`PY` 可选指定解释器。输出默认在当前目录的 results 下，也可指定已挂载的可写目录。记录每次打印的 Report 路径、退出码和最终状态。每次调用单独建目录。
 
@@ -34,7 +50,7 @@ probe=("${PY:-python3}" -u main.py --model "${MODEL:?}" --device "${D:?}" --labe
 "${probe[@]}" --check-env
 ```
 
-仅当退出码为 0 且状态为 `ENV_OK` 才继续。环境检查仅确认设备和接口存在。下一步实际执行前反向、参考稳定性验证和自比较。核对报告的 model 及 checkpoints，DS3 有 39 个检查点，Qwen3 有 21 个。
+仅当退出码为 0 且状态为 `ENV_OK` 才继续。环境检查仅确认设备和接口存在。下一步实际执行前反向、参考稳定性验证和自比较。核对报告的 model 及 checkpoints，Dense 有 22 个检查点，DS3 有 39 个，Qwen3 有 21 个。
 
 ```bash
 "${probe[@]}" --smoke --seq-length 128 512 2048 4096 --seed 2123 2124
