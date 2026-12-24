@@ -143,8 +143,39 @@ class RunnerTests(unittest.TestCase):
     def test_transient_mismatch_preserved(self):
         code, summary, events = self.simulate(hits=[2])
         self.assertEqual((code, summary['steps'], summary['errors']), (2, 3, 1))
-        self.assertEqual(next(e['mismatches'] for e in events if e['kind'] == 'RECHECK'), [[], [], []])
+        self.assertNotIn('RECHECK', [e['kind'] for e in events])
+        self.assertEqual(events[-2]['case_error_rate'], 1 / 3)
 
-    def test_repeated_mismatch_stops(self):
-        code, summary, _ = self.simulate(hits=[2, 3, 4, 5])
-        self.assertEqual((code, summary['steps'], summary['status']), (2, 1, 'MISMATCH'))
+    def test_repeated_mismatches_continue_and_reset_per_case(self):
+        with patch.object(Example.Model, 'run', return_value={'value': 1}) as run:
+            code, s, events = self.simulate(hits=[2, 3, 4, 6, 8], extra=['--seq-length', '16', '32'])
+        self.assertEqual(run.call_count, 2 * (1 + 2 + 3))
+        self.assertEqual((code, s['cases'], s['steps'], s['errors']), (2, 2, 6, 5))
+        self.assertEqual([e['case'] for e in events if e['kind']=='DETAIL'], [1, 2])
+        self.assertEqual([e['case'] for e in events if e['kind']=='MISMATCH'], [1, 2])
+        done = [e for e in events if e['kind']=='CASE_DONE']
+        self.assertEqual([e['case_errors'] for e in done], [3, 2])
+        self.assertEqual([e['max_error_streak'] for e in done], [3, 1])
+        self.assertEqual(done[1]['checkpoint_errors'], {'value': 2})
+
+    def test_explicit_stop_after_first_detail(self):
+        with patch.object(Example.Model, 'run', return_value={'value': 1}) as run:
+            code, s, events = self.simulate(hits=[3], extra=['--stop-on-error'])
+        self.assertEqual((code, run.call_count, s['steps'], s['errors']), (2, 5, 2, 1))
+        self.assertEqual([e['kind'] for e in events[-3:]], ['MISMATCH', 'DETAIL', 'END'])
+        self.assertEqual(events[-2]['case_step'], 2)
+
+    def test_high_error_rate_does_not_multiply_work_or_log_volume(self):
+        # Simulate 10,000 steps at 1 ms per run, every fifth step clean.
+        with patch.object(Example.Model, 'run', return_value={'value': 1}) as run, \
+                patch.object(execution, 'time') as clock:
+            clock.monotonic.side_effect = lambda: max(0, run.call_count - 3) / 1000
+            hits = {i+1 for i in range(1, 10001) if i % 5}
+            code, s, events = self.simulate(
+                hits=hits, extra=['--duration', '10', '--seq-length', '16', '--seed', '7'], smoke=False)
+        self.assertEqual((code, run.call_count, s['steps'], s['errors']), (2, 10003, 10000, 8000))
+        self.assertEqual([e['kind'] for e in events],
+                         ['ENV', 'INIT', 'READY', 'MISMATCH', 'DETAIL', 'CASE_DONE', 'END'])
+        self.assertEqual(events[-2]['max_error_streak'], 4)
+        self.assertEqual(events[-2]['case_error_rate'], 0.8)
+        self.assertEqual(events[-2]['checkpoint_errors'], {'value': 8000})

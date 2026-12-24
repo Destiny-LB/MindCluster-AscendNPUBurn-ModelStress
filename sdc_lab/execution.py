@@ -1,4 +1,5 @@
 """Prepare the selected NPU and execute a deterministic model case."""
+from collections import Counter
 import os
 import platform
 import sys
@@ -59,7 +60,6 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     t, seed = case.tokens, case.seed
     info = report.info
     stats = info['by_model'][report.context['model']]
-    errors_before = info['errors']
     report.event('INIT')
     model = spec.Model(t, seed, **case.params)
     model.run()
@@ -76,28 +76,35 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     model_prev = stats['measured_s']
     start = time.monotonic()
     tick = start
-    steps = 0
+    steps = case_errors = streak = max_streak = 0
+    checkpoint_errors = Counter()
+    signatures = Counter()
     while True:
         values = model.run()
         hits = differences(spec, gold, values)
         steps += 1
         info['steps'] += 1
         stats['steps'] += 1
-        elapsed = time.monotonic() - start
-        info['measured_s'] = prev + elapsed
-        stats['measured_s'] = model_prev + elapsed
         if hits:
             report.count_error()
-            report.event('MISMATCH', keys=hits, case_step=steps)
-            pause = time.monotonic()
-            report.event('DETAIL', differences=[mismatch_details(spec, k, gold[k], values[k]) for k in hits])
-            retries = []
-            for _ in range(3):
-                retries.append(differences(spec, gold, model.run()))
-            report.event('RECHECK', mismatches=retries)
-            if stop_on_error or all(retries):
-                return 'MISMATCH'
-            start += time.monotonic() - pause
+            case_errors += 1
+            streak += 1
+            max_streak = max(max_streak, streak)
+            checkpoint_errors.update(hits)
+            signatures[tuple(hits)] += 1
+            # Only the first measured mismatch pays for tensor copies and event I/O.
+            if case_errors == 1:
+                pause = time.monotonic()
+                info['measured_s'] = prev + (pause - start)
+                stats['measured_s'] = model_prev + (pause - start)
+                report.event('MISMATCH', keys=hits, case_step=steps)
+                report.event('DETAIL', case_step=steps, differences=[
+                    mismatch_details(spec, k, gold[k], values[k]) for k in hits])
+                if stop_on_error:
+                    return 'MISMATCH'
+                start += time.monotonic() - pause
+        else:
+            streak = 0
         del values
         elapsed = time.monotonic() - start
         info['measured_s'] = prev + elapsed
@@ -105,11 +112,16 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         if (steps >= 3 if smoke else elapsed >= seconds):
             break
         if time.monotonic() - tick >= 15:
-            report.event('PROGRESS', case_step=steps, elapsed_s=round(elapsed, 2), errors=info['errors'])
+            report.event('PROGRESS', case_step=steps, elapsed_s=round(elapsed, 2), errors=info['errors'],
+                         case_errors=case_errors, max_error_streak=max_streak,
+                         checkpoint_errors=dict(checkpoint_errors))
             tick = time.monotonic()
     info['cases'] += 1
     stats['cases'] += 1
     report.event('CASE_DONE', case_steps=steps, case_reference_errors=int(pair != 'AB'),
-                 case_errors=info['errors'] - errors_before, elapsed_s=round(elapsed, 3),
+                 case_errors=case_errors, case_error_rate=case_errors / steps, max_error_streak=max_streak,
+                 checkpoint_errors=dict(checkpoint_errors),
+                 error_signatures=[dict(keys=list(keys), count=n) for keys, n in signatures.most_common()],
+                 elapsed_s=round(elapsed, 3),
                  ms_per_step=round(1000 * elapsed / steps, 3), errors=info['errors'])
     return None

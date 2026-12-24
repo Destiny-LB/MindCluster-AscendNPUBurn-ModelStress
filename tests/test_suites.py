@@ -203,11 +203,13 @@ class TensorTests(unittest.TestCase):
 
             def run():
                 # First case: no consensus. Second: B and C agree.
-                # Third: transient mismatch in the first measured step.
+                # Third: all measured steps differ, with a new checkpoint after step one.
                 i = next(calls)
-                value = {1: {2: 1, 3: 2}, 2: {2: 1}, 3: {4: 1}}.get(case, {}).get(i, 0)
+                value = {1: {2: 1, 3: 2}, 2: {2: 1}, 3: {4: 1, 5: 1, 6: 1}}.get(case, {}).get(i, 0)
                 result = {k: torch.zeros(4, dtype=torch.bfloat16) for k in spec.KEYS}
                 result[spec.DW[0]][-1] = value
+                if case == 3 and i >= 5:
+                    result[spec.DW[1]][0] = 1
                 return result
 
             return MagicMock(run=run)
@@ -224,11 +226,17 @@ class TensorTests(unittest.TestCase):
             s = json.loads((path/'summary.json').read_text())
             events = [json.loads(line) for line in (path/'events.jsonl').read_text().splitlines()]
             self.assertEqual((s['planned_cases'], s['cases'], s['skipped_cases'], s['steps']), (81, 80, 1, 240))
-            self.assertEqual((s['reference_errors'], s['errors'], s['total_errors']), (2, 1, 3))
+            self.assertEqual((s['reference_errors'], s['errors'], s['total_errors']), (2, 3, 5))
             self.assertEqual([e['pair'] for e in events if e['kind']=='REFERENCE_ARBITRATION'], [None, 'BC'])
             self.assertEqual([e['case'] for e in events if e['kind']=='CASE_DONE'], list(range(2, 82)))
             self.assertEqual([e['case'] for e in events if e['kind']=='MISMATCH'], [3])
             self.assertEqual([e['case'] for e in events if e['kind']=='DETAIL'], [1, 2, 3])
+            third = next(e for e in events if e['kind']=='CASE_DONE' and e['case']==3)
+            k1, k2 = MODELS[third['model']].DW[:2]
+            self.assertEqual(third['checkpoint_errors'], {k1: 3, k2: 2})
+            self.assertEqual(third['error_signatures'], [
+                {'keys': [k1, k2], 'count': 2}, {'keys': [k1], 'count': 1}])
+            self.assertEqual((third['case_errors'], third['max_error_streak']), (3, 3))
 
     def test_packed_gradient_row_boundaries(self):
         try:
