@@ -24,11 +24,12 @@ def parse(argv=None):
     p.add_argument('--device', type=int, default=0, help='Container logical index')
     p.add_argument('--label', default='', help='Optional host/card label for reporting')
     p.add_argument('--duration', type=int, help='Total measured seconds across all models (manual default 3600)')
-    p.add_argument('--case-duration', type=int, default=60, help='Measured seconds per case')
+    p.add_argument('--case-duration', type=int, help='Seconds per case (coverage: 30, otherwise: 60)')
     p.add_argument('--seq-length', type=int, nargs='+')
     p.add_argument('--seed', type=int, nargs='+')
     p.add_argument('--ffn-width', type=int, nargs='+', help='Dense FFN widths')
     p.add_argument('--experts', type=int, nargs='+', help='Number of routed experts')
+    p.add_argument('--expert-width', type=int, nargs='+', help='Routed expert intermediate widths')
     p.add_argument('--topk', type=int, nargs='+', help='Experts selected per token')
     p.add_argument('--stop-on-error', action='store_true')
     p.add_argument('--output', default='results')
@@ -44,11 +45,13 @@ def parse(argv=None):
     args.model = args.models[0] if len(args.models) == 1 else 'multi'
     if args.device < 0:
         p.error('Device index must be nonnegative')
+    if args.case_duration is None:
+        args.case_duration = 30 if args.suite == 'coverage' else 60
     if args.case_duration < 1 or (args.duration is not None and args.duration < 1):
         p.error('Durations must be positive')
     if args.round is not None and args.suite != 'rotation':
         p.error('--round requires --suite rotation')
-    params = {k: getattr(args, k) for k in ('ffn_width', 'experts', 'topk') if getattr(args, k) is not None}
+    params = {k: getattr(args, k) for k in ('ffn_width', 'experts', 'topk', 'expert_width') if getattr(args, k) is not None}
     if args.suite and (args.seq_length or args.seed or params):
         p.error('Saved suites cannot be combined with manual model parameters')
     if not args.suite and len(args.models) == 1:

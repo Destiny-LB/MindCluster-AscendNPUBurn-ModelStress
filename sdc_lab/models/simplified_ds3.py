@@ -1,6 +1,6 @@
 """Single BF16 DeepSeek-V3-style MoE block. Expanded MLA, no cache or optimizer."""
 from ._common import Checkpoints, rms_norm
-from ._moe import init_moe
+from ._moe import init_moe, resize_experts
 
 LENGTHS = (128, 512, 2048, 4096)
 SMOKE_LENGTH = 512
@@ -11,7 +11,8 @@ QK = NOPE + ROPE
 EXPERTS, WIDTH, TOP_K = 256, 512, 8
 GROUPS, ACTIVE_GROUPS = 8, 4
 ROUTE_SCALE = 2.5
-PARAMETERS = {'experts': (EXPERTS, (64, 128, 256)), 'topk': (TOP_K, (2, 4, 8))}
+PARAMETERS = {'experts': (EXPERTS, (64, 128, 256)), 'topk': (TOP_K, (2, 4, 8)),
+              'expert_width': (WIDTH, range(WIDTH - 2, WIDTH + 3))}
 
 FWD = ('q_latent kv_latent Q K V proj router ids prob gmm1 swiglu expert '
        'combine shared out').split()
@@ -42,7 +43,7 @@ def route(logits, bias, topk=TOP_K):
 
 
 class Model:
-    def __init__(self, tokens, seed, *, experts=EXPERTS, topk=TOP_K):
+    def __init__(self, tokens, seed, *, experts=EXPERTS, topk=TOP_K, expert_width=WIDTH):
         self.num_experts, self.topk = experts, topk
         self.tokens = tokens
         torch.manual_seed(seed)
@@ -66,6 +67,11 @@ class Model:
         self.cos = angles.cos().to(device, bf)
         self.sin = angles.sin().to(device, bf)
         self.mask = torch.ones(tokens, tokens, dtype=torch.bool).triu(1).to(device)
+
+        if expert_width != WIDTH:
+            i = DW.index('dW1')
+            routed = resize_experts(torch, self.weights[i], self.weights[i + 1], expert_width)
+            self.weights = self.weights[:i] + routed + self.weights[i + 2:]
 
     def rope(self, x):
         # Adjacent real/imaginary pairs, broadcast across heads.

@@ -34,8 +34,8 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(cases.SUITES, ('baseline', 'coverage', 'rotation'))
         for model, expected, counts in (
             (DENSE, 16, [13]*3),
-            (QWEN, 32, [17, 17, 17, 18]),
-            (DS3, 33, [17]*4),
+            (QWEN, 36, [17, 17, 17, 18]),
+            (DS3, 36, [17]*4),
         ):
             with self.subTest(model=model):
                 files = (cases.LIBRARY / model).glob('*.json')
@@ -99,10 +99,38 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(last.plan[-1].describe()['seed'], 2125)
         args = runner.parse(['--model', DENSE, '--seq-length', '127', '--ffn-width', '6143', '6145'])
         self.assertEqual(len(args.plan), 4)
-        self.assertEqual(len(runner.parse(['--model', 'all', '--suite', 'coverage']).plan), 81)
+        self.assertEqual(len(runner.parse(['--model', 'all', '--suite', 'coverage']).plan), 88)
+
+    def test_coverage_timing(self):
+        args = runner.parse(['--model', 'all', '--suite', 'coverage'])
+        self.assertIsNone(args.duration)
+        report = MagicMock(args=args, info=counters())
+        with patch.object(runner, 'prepare'), patch.object(runner, 'run_case', return_value=None) as run:
+            self.assertEqual(runner.execute(report), 'PASS')
+        self.assertEqual([c.kwargs['seconds'] for c in run.call_args_list], [30] * 88)
+        for flags in ([], ['--suite', 'baseline'], ['--suite', 'rotation']):
+            self.assertEqual(runner.parse(flags).case_duration, 60)
+        self.assertEqual(runner.parse(['--suite', 'coverage', '--case-duration', '7']).case_duration, 7)
+
+    def test_joint_coverage(self):
+        for name, width in ((QWEN, 768), (DS3, 512)):
+            rows, = suite(name, 'coverage')
+            design = [(c.tokens, c.params['experts'], c.params['topk'], c.seed, c.params['expert_width'])
+                      for c in rows if c.tokens != 4096]
+            levels = [(128, 512, 2048), (64, 128, 256), (2, 4, 8), (2123, 2124, 2125),
+                      range(width - 2, width + 3)]
+            for i, j in itertools.combinations(range(5), 2):
+                self.assertEqual({(r[i], r[j]) for r in design}, set(itertools.product(levels[i], levels[j])))
+            self.assertEqual({r[:3] for r in design}, set(itertools.product(*levels[:3])))
+            self.assertEqual(len(design), 36 if name == QWEN else 35)
+            self.assertTrue(all(c.params['expert_width'] == width for rd in suite(name, 'rotation') for c in rd))
+        args = runner.parse(['--expert-width', '767', '769', '--seq-length', '512', '--seed', '2123'])
+        self.assertEqual([job.describe()['expert_width'] for job in args.plan], [767, 769])
 
     def test_reject_conflicts(self):
-        for args in (['--model', 'all', '--topk', '4'], ['--model', DS3, '--experts', '65'],
+        for args in (['--expert-width', '765'], ['--model', DS3, '--expert-width', '515'],
+                     ['--suite', 'coverage', '--expert-width', '768'], ['--case-duration', '0'],
+                     ['--model', 'all', '--topk', '4'], ['--model', DS3, '--experts', '65'],
                      ['--model', QWEN, '--topk', '0'], ['--model', QWEN, '--seq-length', '127'],
                      ['--model', DENSE, '--ffn-width', '0'], ['--suite', 'rotation', '--seed', '1'],
                      ['--model', DENSE, '--suite', 'rotation', '--round', '4'],
@@ -190,7 +218,7 @@ class TensorTests(unittest.TestCase):
             report.count_error.assert_called_once_with(reference=True)
 
     def test_coverage_smoke_with_reference_faults(self):
-        """Replay the 81-case schedule with tiny CPU tensors and real comparisons."""
+        """Replay the 88-case schedule with tiny CPU tensors and real comparisons."""
         try:
             import torch
         except ImportError:
@@ -225,10 +253,10 @@ class TensorTests(unittest.TestCase):
             path, = Path(tmp).iterdir()
             s = json.loads((path/'summary.json').read_text())
             events = [json.loads(line) for line in (path/'events.jsonl').read_text().splitlines()]
-            self.assertEqual((s['planned_cases'], s['cases'], s['skipped_cases'], s['steps']), (81, 80, 1, 240))
+            self.assertEqual((s['planned_cases'], s['cases'], s['skipped_cases'], s['steps']), (88, 87, 1, 261))
             self.assertEqual((s['reference_errors'], s['errors'], s['total_errors']), (2, 3, 5))
             self.assertEqual([e['pair'] for e in events if e['kind']=='REFERENCE_ARBITRATION'], [None, 'BC'])
-            self.assertEqual([e['case'] for e in events if e['kind']=='CASE_DONE'], list(range(2, 82)))
+            self.assertEqual([e['case'] for e in events if e['kind']=='CASE_DONE'], list(range(2, 89)))
             self.assertEqual([e['case'] for e in events if e['kind']=='MISMATCH'], [3])
             self.assertEqual([e['case'] for e in events if e['kind']=='DETAIL'], [1, 2, 3])
             third = next(e for e in events if e['kind']=='CASE_DONE' and e['case']==3)
@@ -237,6 +265,22 @@ class TensorTests(unittest.TestCase):
             self.assertEqual(third['error_signatures'], [
                 {'keys': [k1, k2], 'count': 2}, {'keys': [k1], 'count': 1}])
             self.assertEqual((third['case_errors'], third['max_error_streak']), (3, 3))
+
+    def test_routed_channel_resize(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        from sdc_lab.models._moe import resize_experts
+        gu = torch.arange(48.).reshape(2, 3, 8)
+        down = torch.arange(24.).reshape(2, 4, 3)
+        for width in (3, 5):
+            a, b = resize_experts(torch, gu, down, width)
+            n = min(4, width)
+            self.assertTrue(a.is_leaf and b.is_leaf and a.requires_grad and b.requires_grad)
+            for x, y in zip(a.chunk(2, -1), gu.chunk(2, -1)):
+                torch.testing.assert_close(x[..., :n], y[..., :n])
+            torch.testing.assert_close(b[:, :n], down[:, :n])
 
     def test_packed_gradient_row_boundaries(self):
         try:
@@ -274,7 +318,11 @@ class TensorTests(unittest.TestCase):
                 if job.model == DENSE:
                     self.assertEqual(tuple(ref['dWgate_up'].shape), (2048, 2*case.params['ffn_width']))
                 else:
-                    self.assertEqual(ref['dW1'].size(0), case.params['experts'])
+                    width, experts = case.params['expert_width'], case.params['experts']
+                    self.assertEqual(tuple(ref['dW1'].shape), (experts, 2048, 2 * width))
+                    self.assertEqual(tuple(ref['dW2'].shape), (experts, width, 2048))
+                    if job.model == DS3:
+                        self.assertEqual(tuple(ref['dWs1'].shape), (2048, 1024))
                     self.assertEqual(ref['gmm1'].size(0), case.tokens * case.params['topk'])
                 self.assertEqual(nonfinite_keys(spec.KEYS, ref), [])
                 self.assertEqual(differences(spec, ref, model.run()), [])

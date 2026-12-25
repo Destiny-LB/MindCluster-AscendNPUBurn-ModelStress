@@ -5,6 +5,26 @@ REQUIRED = ('npu_grouped_matmul', 'npu_fusion_attention', 'npu_moe_token_permute
             'npu_moe_compute_expert_tokens', 'npu_moe_token_unpermute')
 
 
+def resize_experts(torch, gate_up, down, width):
+    """Resize only routed channels after generating all inputs at the default width."""
+    original = down.size(1)
+
+    def resize(x, axis):
+        if width < original:
+            return x.narrow(axis, 0, width).contiguous()
+        shape = list(x.shape)
+        shape[axis] = width - original
+        extra = torch.randn(shape, device=x.device, dtype=x.dtype) * .02
+        return torch.cat([x, extra], dim=axis)
+
+    with torch.no_grad():
+        # Gate and Up share the same channel indices as the Down projection.
+        gate, up = gate_up.chunk(2, dim=-1)
+        gate_up = torch.cat([resize(gate, 2), resize(up, 2)], dim=2)
+        down = resize(down, 1)
+    return gate_up.requires_grad_(), down.requires_grad_()
+
+
 def init_moe(index):
     torch, tn, device, bf, env = init_npu(index, REQUIRED)
 

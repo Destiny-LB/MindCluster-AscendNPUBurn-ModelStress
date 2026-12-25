@@ -14,7 +14,7 @@
 | [simplified_ds3](sdc_lab/models/simplified_ds3.py) | BF16 展开式 MLA、分组路由、共享专家与路由专家 | 128、512、2048、4096 | 15 个前向、14 个反向及 10 个权重梯度张量 |
 | [simplified_dense](sdc_lab/models/simplified_dense.py) | BF16 标准多头注意力、全连接 SwiGLU | 128、512、2048、4096 | 9 个前向、9 个反向及 4 个权重梯度张量 |
 
-三个模型均使用单层、批量 1、随机权重、固定输入和固定上游梯度，无优化器。Qwen3 默认采用 2048 隐藏维、32 个 Q 头、4 个 KV 头、128 头维和 128 选 8 的专家路由，专家中间维度为 768。
+三个模型均使用单层、批量 1、随机权重、固定输入和固定上游梯度，无优化器。Qwen3 默认采用 2048 隐藏维、32 个 Q 头、4 个 KV 头、128 头维和 128 选 8 的专家路由，专家中间维度默认为 768。
 
 ### simplified_dense
 
@@ -22,7 +22,7 @@ Dense 是无路由的对照用例。固定隐藏维 2048，16 个独立的 Q/K/V
 
 ### simplified_ds3
 
-依据 [DeepSeek-V3 配置](https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/main/config.json) 和 [官方推理实现](https://github.com/deepseek-ai/DeepSeek-V3/blob/main/inference/model.py) 设计单卡压测用例。选取一个 MoE 层，隐藏维缩至 2048，注意力头数缩至 16，单个专家中间维缩至 512，以便同时保留权重、参考值及本轮梯度。
+依据 [DeepSeek-V3 配置](https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/main/config.json) 和 [官方推理实现](https://github.com/deepseek-ai/DeepSeek-V3/blob/main/inference/model.py) 设计单卡压测用例。选取一个 MoE 层，隐藏维缩至 2048，注意力头数缩至 16，单个路由专家中间维默认缩至 512，以便同时保留权重、参考值及本轮梯度。
 
 - **MLA** 保留 Q 和 KV 低秩投影（1536、512），每头 128 维非旋转分量加 64 维 RoPE 分量。展开 K/V 后执行因果融合注意力。将 128 维 V 补零至 192 维，计算后裁掉填充。只跑训练式全序列前反向，未实现 KV 缓存、长上下文 YaRN 或 FP8。
 - **MoE** 默认设置 256 个路由专家，分 8 组。按每组最高两项的和选 4 组，再选 8 个专家。固定合成偏置只参与筛选，原始 Sigmoid 分数归一化后乘 2.5。另有 1 个始终激活的共享专家。
@@ -35,23 +35,25 @@ Dense 是无路由的对照用例。固定隐藏维 2048，16 个独立的 Q/K/V
 | `--suite` | 用途 | Dense | Qwen3 | DS3 | 全模型合计 |
 |---|---|---:|---:|---:|---:|
 | `baseline` | 原有长度与种子的组合 | 8 | 8 | 8 | 24 |
-| `coverage` | 一次覆盖实测的调度和选定形状特征 | 16 | 32 | 33 | 81 |
+| `coverage` | Dense 边界与 MoE 五因子联合覆盖 | 16 | 36 | 36 | 88 |
 | `rotation` | 正交表和补充用例，完整执行各自全部轮次 | 39 | 69 | 68 | 176 |
 
 - Dense 保留 16 组扩展方案，覆盖当时实测的 9 类调度、35 个可行参数对和 84 种逐层余数特征。完整三轮各 13 组，可遍历 33 种配置。
-- 两个 MoE 模型各 32 组覆盖本次四因子实验中的 54 个参数对、27 种长度/专家数/TopK 组合、16 类调度及非空专家负载对应的逻辑 GMM 形状。DS3 另含一组 4096 Token 的长序列用例。轮换每轮每模型 17 组，Qwen3 第四轮再加一组补齐负载 164、167。
+- `coverage` 对每个 MoE 模型联合选择序列长度、专家数、TopK、种子和路由专家宽度。在 128、512、2048 Token 的候选范围内，每个模型覆盖 114 种两两参数组合与 27 种长度、专家数和 TopK 组合。DS3 的 36 组中含一组 4096 Token 长序列用例。
+- 在 910B4 的筛选实验中，全模型 88 组覆盖 42 类关键任务调度组合、232 种普通矩阵乘形状及 8,070 种 GMM 逻辑子矩阵形状。矩阵形状按 (M,K,N) 去重，GMM 使用非空专家实际负载。
+- `rotation` 保持默认专家宽度。两个 MoE 每轮每模型 17 组，Qwen3 第四轮再加一组补齐负载 164、167。
 - 以上是历史实验观察值。硬件、CANN 或框架变化后应重新核验。不能用逻辑形状覆盖率估计故障检出率。
 
 ```bash
 python3 main.py --model all --suite coverage --list-cases
 python3 main.py --model all --suite coverage --device "${D:?}" --smoke
-python3 main.py --model all --suite coverage --device "${D:?}" --case-duration 60
+python3 main.py --model all --suite coverage --device "${D:?}"
 python3 main.py --model simplified_qwen3 simplified_ds3 --suite rotation --round 4 --device "${D:?}"
 ```
 
 一次调用只用一张卡。`--model` 可指定一个或多个模型，或单独使用 `all`。按模型顺序交替执行，每次完整运行一个用例。较短的列表结束后继续其余列表。先完成当轮所有模型再进入下一轮。每个模型内部保持用例文件顺序，切换配置时重新生成独立模型和参考。
 
-- 指定用例库时默认只执行一遍，每组默认 60 秒。全模型轮换各轮 47、47、47、35 组，第四轮只有 MoE。指定 `--round N` 时，所选模型都必须包含该轮，轮号从 1 起。各次进程互相独立，不自动续接上次轮号。
+- 指定用例库时默认只执行一遍。`coverage` 每组默认 **30 秒**，全模型 88 组有效测量 **44 分钟**（Dense 8 分钟，Qwen3、DS3 各 18 分钟），另需初始化、参考建立和异常取证时间。`baseline` 和 `rotation` 每组默认 60 秒。可用 `--case-duration` 覆盖。全模型轮换各轮 47、47、47、35 组，第四轮只有 MoE。指定 `--round N` 时，所选模型都必须包含该轮，轮号从 1 起。各次进程互相独立，不自动续接上次轮号。
 - 显式传入 `--duration` 时，所选计划共用一个有效测量时间预算，到期截断，未到期则循环。只跑一遍完整计划时省略它，避免最后一组被截短。每次调用的 `--smoke` 均为每个选中用例测 3 步，只走一遍。
 - `--list-cases` 离线输出一遍计划的 JSON 数组，不需要 torch 或 NPU。`--check-env` 检查全部所选模型所需接口。用例库不能同时指定手动参数。
 
@@ -66,13 +68,17 @@ python3 main.py --model simplified_qwen3 simplified_ds3 --suite rotation --round
 | Dense | `--ffn-width` | 6142 至 6146 | 6144 |
 | Qwen3、DS3 | `--experts` | 64、128、256 | Qwen3 为 128，DS3 为 256 |
 | Qwen3、DS3 | `--topk` | 2、4、8 | 8 |
+| Qwen3 | `--expert-width` | 766 至 770 | 768 |
+| DS3 | `--expert-width` | 510 至 514 | 512 |
 
 ```bash
 python3 main.py --model simplified_dense --seq-length 129 --ffn-width 6143 --seed 2123 --smoke --device "${D:?}"
 python3 main.py --model simplified_qwen3 simplified_ds3 --seq-length 512 --experts 64 128 --topk 2 8 --seed 2123 --list-cases
 ```
 
-手动新组合未必经过硬件实测。默认冒烟选择 512 Token 和种子 2123。奇数 FFN 宽度下，核对权重梯度原始形状后，连续展平再按位比较，差异记录仍使用原坐标。
+`--expert-width` 只调整路由专家。先按默认宽度生成权重、输入和上游梯度，再对 Gate、Up、Down 的中间通道成对裁剪或扩展，保持同一模型其他参数相同时的路由输入一致。DS3 共享专家宽度固定为 512。
+
+手动新组合未必经过硬件实测。默认冒烟选择 512 Token 和种子 2123。奇数 FFN 或路由专家宽度下，核对权重梯度原始形状后，连续展平再按位比较，差异记录仍使用原坐标。
 
 ### 原有单模型调用
 

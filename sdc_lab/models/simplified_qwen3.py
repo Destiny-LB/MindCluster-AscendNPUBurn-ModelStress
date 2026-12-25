@@ -1,6 +1,6 @@
 """Single BF16 MoE decoder with fixed upstream gradient and explicit GMM backward."""
 from ._common import Checkpoints, rms_norm
-from ._moe import init_moe
+from ._moe import init_moe, resize_experts
 
 LENGTHS = (128, 512, 2048, 4096)
 SMOKE_LENGTH = 512
@@ -10,7 +10,8 @@ DW = 'dWqkv dWo dWr dW1 dW2'.split()
 KEYS = FWD + BWD + DW
 H, E, D, I = 2048, 128, 128, 768
 TOP_K = 8
-PARAMETERS = {'experts': (E, (64, 128, 256)), 'topk': (TOP_K, (2, 4, 8))}
+PARAMETERS = {'experts': (E, (64, 128, 256)), 'topk': (TOP_K, (2, 4, 8)),
+              'expert_width': (I, range(I - 2, I + 3))}
 
 
 def setup(index):
@@ -24,7 +25,7 @@ def norm(t):
 
 
 class Model:
-    def __init__(self, tokens, seed, *, experts=E, topk=TOP_K):
+    def __init__(self, tokens, seed, *, experts=E, topk=TOP_K, expert_width=I):
         self.num_experts, self.topk = experts, topk
         self.tokens = tokens
         torch.manual_seed(seed)
@@ -42,6 +43,11 @@ class Model:
         self.cos = f.cos().to(device, bf)
         self.sin = f.sin().to(device, bf)
         self.mask = torch.ones(tokens, tokens, dtype=torch.bool).triu(1).to(device)
+
+        if expert_width != I:
+            i = DW.index('dW1')
+            routed = resize_experts(torch, self.weights[i], self.weights[i + 1], expert_width)
+            self.weights = self.weights[:i] + routed + self.weights[i + 2:]
 
     def rope(self, t):
         left, right = t.chunk(2, -1)
