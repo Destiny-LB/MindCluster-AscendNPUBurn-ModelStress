@@ -24,7 +24,7 @@ def parse(argv=None):
     p.add_argument('--device', type=int, default=0, help='Container logical index')
     p.add_argument('--label', default='', help='Optional host/card label for reporting')
     p.add_argument('--duration', type=int, help='Total measured seconds across all models (manual default 3600)')
-    p.add_argument('--case-duration', type=int, help='Seconds per case (coverage and rotation: 30, otherwise: 60)')
+    p.add_argument('--case-duration', type=int, help='Seconds per case (30 for saved suites, 60 for manual runs)')
     p.add_argument('--seq-length', type=int, nargs='+')
     p.add_argument('--seed', type=int, nargs='+')
     p.add_argument('--ffn-width', type=int, nargs='+', help='Dense FFN widths')
@@ -46,7 +46,7 @@ def parse(argv=None):
     if args.device < 0:
         p.error('Device index must be nonnegative')
     if args.case_duration is None:
-        args.case_duration = 30 if args.suite in ('coverage', 'rotation') else 60
+        args.case_duration = 30 if args.suite else 60
     if args.case_duration < 1 or (args.duration is not None and args.duration < 1):
         p.error('Durations must be positive')
     if args.round is not None and args.suite != 'rotation':

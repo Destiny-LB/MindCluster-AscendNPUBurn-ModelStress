@@ -119,14 +119,14 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(len(runner.parse(['--model', 'all', '--suite', 'coverage']).plan), 88)
 
     def test_suite_timing(self):
-        for name, count, seconds in [('baseline', 24, 60), ('coverage', 88, 30), ('rotation', 171, 30)]:
+        for name, count in [('baseline', 24), ('coverage', 88), ('rotation', 171)]:
             flags = ['--model', 'all', '--suite', name]
             args = runner.parse(flags)
             self.assertIsNone(args.duration)
             report = MagicMock(args=args, info=counters())
             with patch.object(runner, 'prepare'), patch.object(runner, 'run_case', return_value=None) as run:
                 self.assertEqual(runner.execute(report), 'PASS')
-            self.assertEqual([c.kwargs['seconds'] for c in run.call_args_list], [seconds] * count)
+            self.assertEqual([c.kwargs['seconds'] for c in run.call_args_list], [30] * count)
             self.assertEqual(runner.parse(flags + ['--case-duration', '7']).case_duration, 7)
         self.assertEqual(runner.parse([]).case_duration, 60)
 
