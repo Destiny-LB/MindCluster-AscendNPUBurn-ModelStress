@@ -49,7 +49,7 @@ class RunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             stack.enter_context(patch.dict(runner.MODELS, example=Example))
             stack.enter_context(patch.object(sys, 'argv', [
-                'main.py', '--output', tmp, '--model', 'example', *(['--smoke'] if smoke else []), *extra]))
+                'main.py', '--no-digest', '--output', tmp, '--model', 'example', *(['--smoke'] if smoke else []), *extra]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             invalid = stack.enter_context(patch.object(execution, 'nonfinite_keys'))
             invalid.side_effect = lambda *_: ['value'] if invalid.call_count in nonfinite else []

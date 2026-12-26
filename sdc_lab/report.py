@@ -1,6 +1,7 @@
 """Write progress incrementally and keep one summary for each invocation."""
 import datetime
 import json
+import uuid
 from pathlib import Path
 
 
@@ -20,7 +21,8 @@ class Report:
                    datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ'))
         self.dir.mkdir(parents=True)
         print('Report:', self.dir, flush=True)
-        self.info = dict(model=args.model, start=now(), args={k: v for k, v in vars(args).items() if k != 'plan'},
+        self.digests = None
+        self.info = dict(run_id=uuid.uuid4().hex, model=args.model, start=now(), args={k: v for k, v in vars(args).items() if k != 'plan'},
                          **counters(), status='RUNNING', checkpoints=keys)
         plan = [job.describe() for job in args.plan]
         (self.dir / 'plan.json').write_text(json.dumps(plan, indent=2), encoding='utf-8')

@@ -71,6 +71,8 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         return 'UNSTABLE_REFERENCE'
     if stop_on_error and pair != 'AB':
         return 'MISMATCH'
+    if report.digests is not None:
+        report.digests.start(spec, model, gold, pair, report.context)
     report.event('READY', reference_runs=2 if pair == 'AB' else 3, pair=pair)
     prev = info['measured_s']
     model_prev = stats['measured_s']

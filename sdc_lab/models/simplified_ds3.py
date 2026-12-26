@@ -19,6 +19,7 @@ FWD = ('q_latent kv_latent Q K V proj router ids prob gmm1 swiglu expert '
 BWD = ('dx d_norm1 d_q_latent d_kv_latent d_Q d_K d_V d_norm2 d_router '
        'd_prob d_gmm1 d_swiglu d_expert d_shared_gate').split()
 DW = 'dWqa dWqb dWkva dWkvb dWo dWr dW1 dW2 dWs1 dWs2'.split()
+INPUTS = ('x', 'dy', 'cos', 'sin', 'mask', 'bias')
 KEYS = FWD + BWD + DW
 
 

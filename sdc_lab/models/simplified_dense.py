@@ -9,6 +9,7 @@ PARAMETERS = {'ffn_width': (WIDTH, range(6142, 6147))}
 FWD = 'Q K V attention proj gate_up swiglu down out'.split()
 BWD = 'dx d_norm1 d_Q d_K d_V d_attention d_norm2 d_gate_up d_swiglu'.split()
 DW = 'dWqkv dWo dWgate_up dWdown'.split()
+INPUTS = ('x', 'dy', 'cos', 'sin', 'mask')
 KEYS = FWD + BWD + DW
 REQUIRED = ('npu_fusion_attention',)
 

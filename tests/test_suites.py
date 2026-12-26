@@ -187,7 +187,7 @@ class LibraryTests(unittest.TestCase):
     def test_multimodel_error_and_report(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(sys, 'argv', ['main.py', '--model', QWEN, DS3, DENSE,
-                                                        '--suite', 'baseline', '--smoke', '--output', tmp]))
+                                                        '--suite', 'baseline', '--smoke', '--no-digest', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             for spec in MODELS.values():
                 stack.enter_context(patch.object(spec, 'setup', return_value={'missing_ops': []}))
@@ -265,7 +265,7 @@ class TensorTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(sys, 'argv', [
-                'main.py', '--model', 'all', '--suite', 'coverage', '--smoke', '--output', tmp]))
+                'main.py', '--model', 'all', '--suite', 'coverage', '--smoke', '--no-digest', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             for spec in MODELS.values():
                 stack.enter_context(patch.object(spec, 'setup', return_value={'missing_ops': []}))

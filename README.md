@@ -4,7 +4,7 @@
 
 独立的单卡模型级 SDC 压测工具。使用固定输入、随机权重和固定上游梯度，重复计算模型前向、反向和权重梯度，通过同卡自比较检测计算不一致。
 
-唯一运行入口为 `main.py`。运行环境需要可用的昇腾 NPU、CANN、PyTorch 和 torch_npu。无需安装 Ascend NPU-Burn、下载预训练权重或修改其他项目。
+唯一运行入口为 `main.py`。自比较需要可用的昇腾 NPU、CANN、PyTorch 和 torch_npu。离线横向比较只需 Python 标准库。无需安装 Ascend NPU-Burn、下载预训练权重或修改其他项目。
 
 **代跑 Agent 请先读 [AGENTS.md](AGENTS.md)**。复用已有的 CANN、PyTorch、torch_npu 环境。运行时不需要联网。
 
@@ -140,9 +140,40 @@ python3 main.py --model simplified_qwen3 --device "${D:?}" \
 | 3 | UNSTABLE_REFERENCE | 计划执行结束时存在因未建立参考而跳过的用例，或按首错停止。若发生其他提前终止，另核对 skipped_cases |
 | 130 | INTERRUPTED | 用户中断 |
 
+## 离线横向比较
+
+单卡冒烟和正式压测默认异步生成 `digests.jsonl`。每次建立有效参考后采集一次，覆盖权重、输入、上游梯度、RoPE、掩码、适用的路由偏置和所有参考检查点。四个工作线程分别使用独立 NPU 流，按张量逻辑连续顺序分块读回 CPU，保存类型、形状及原始字节的 SHA-256。切换用例前等待写入完成，采集出错会终止运行并保留错误。每步自比较规则保持不变。
+
+- `summary.json` 的 `digests.cases` 记录已写入组数，`collection_s` 是后台采集累计时间，`wait_s` 是组尾等待时间。采集可与测量重叠，不能把两者直接相加。三步冒烟可能要等待较长时间。
+- `--no-digest` 仅运行原有自比较。此类报告、环境检查目录和没有摘要的旧报告无法用于横向比较。
+- 由用户指定已知正常卡的一次完整报告作为基准。把每个报告目录中的 `summary.json`、`plan.json` 和 `digests.jsonl` 放在一起，建议保留 `events.jsonl` 便于追溯。使用具体的报告目录，支持一次指定多个目标。比较只用 Python 标准库，不启动设备。
+
+```bash
+python3 main.py --compare --reference "$REF" --target "$TARGET1" "$TARGET2" --output results
+```
+
+### 配对和判定
+
+1. 双方自比较须为 PASS，无参考异常、测量异常或跳过，至少完成一遍全部计划，摘要完整。用相同报告或其副本与自身比较无效。
+2. 比较设备型号、架构、Python、torch、torch_npu、CANN、驱动版本和模型目录源码摘要。容器需能读取 CANN 版本及驱动的 `version.info`。元数据缺失时无法判定。设备编号、卡标签、可见卡数不参与匹配。
+3. 套件、模型、轮次、Tokens、Seed、FFN 宽度或专家数、TopK、专家宽度，以及计划和实际执行的各配置次数都必须相同。手动用例只和手动用例比较。允许顺序、时长、迭代步数不同。限定总时长时，若两边重复次数不同则无法配对。整套与单轮、全集与子集均不做部分比较。
+4. 对每组先比较输入。输入不同就记录输入差异，跳过该组输出判定。输入相同时比较全部参考输出。逐组结果保留完整参数、双方用例编号和差异键。摘要不能还原具体差异元素。
+
+结果单独写入 `results/compare_<UTC时间>/summary.json`，不改写原报告。多个目标独立判定，总状态按下表从上至下取最先出现的一项。基准无效时整次比较停止。
+
+| 横向状态 | 退出码 | 含义 |
+|---|---:|---|
+| MISMATCH | 2 | 输入相同，至少一个参考输出不同 |
+| INPUT_MISMATCH | 2 | 输入或权重不同 |
+| INCONCLUSIVE | 3 | 自比较未通过、报告缺失或无效、用例未跑全等 |
+| INCOMPATIBLE | 3 | 环境、计划或重复次数不同，详见 environment、suites、missing_plan、extra_plan、missing、extra |
+| PASS | 0 | 全部可比且逐项一致 |
+
+比较报告写入失败退出 1。横向不一致只能证明与所选基准有差异。两卡发生同样的稳定错误可能同时通过两种检查。
+
 ## 增加模型
 
-1. 在 [sdc_lab/models](sdc_lab/models) 新增模块。声明支持的 `LENGTHS`、`SMOKE_LENGTH`、有序且唯一的检查点名称 `KEYS` 和其中需按位比较的 `DW`。
+1. 在 [sdc_lab/models](sdc_lab/models) 新增模块。声明支持的 `LENGTHS`、`SMOKE_LENGTH`、有序且唯一的检查点名称 `KEYS` 和其中需按位比较的 `DW`。用 `INPUTS` 声明所有非权重输入的属性名，`Model.weights` 的顺序须与 `DW` 一致。输入、权重及参考在当前用例完成前须保持不变。
 2. 模块实现 `setup(index)`，延迟加载 NPU 依赖并绑定指定逻辑设备，返回含 `missing_ops` 的环境信息。实现 `Model(tokens, seed).run()`，返回以检查点名称为键的 BF16 张量字典。参考与每轮结果必须保持独立。需要参数时，用 `PARAMETERS` 声明参数名、默认值与合法取值，以同名关键字传给构造函数，避免修改模块全局常量。
 3. 在 [模型注册表](sdc_lab/models/__init__.py) 注册。`main.py` 自动识别已注册模型。复用 [用例定义](sdc_lab/cases.py)、[执行逻辑](sdc_lab/execution.py)、[比较](sdc_lab/compare.py) 和 [报告](sdc_lab/report.py)，避免将模型特有的算子加入通用入口。
 4. 在 `cases/<模型名>/` 下添加用例文件。顶层字段为 `model`、`suite`、`rounds`。每轮为非空列表，每组显式填写整数 `tokens`、`seed` 和该模型全部参数。仅 rotation 允许多轮，同轮不允许重复。手动参数维度须在命令行注册。

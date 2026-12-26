@@ -7,6 +7,7 @@ SMOKE_LENGTH = 512
 FWD = 'Q K proj router gmm1 expert combine out'.split()
 BWD = 'dx d_norm1 d_Q d_K d_V d_norm2 d_router d_gmm1'.split()
 DW = 'dWqkv dWo dWr dW1 dW2'.split()
+INPUTS = ('x', 'dy', 'cos', 'sin', 'mask')
 KEYS = FWD + BWD + DW
 H, E, D, I = 2048, 128, 128, 768
 TOP_K = 8
