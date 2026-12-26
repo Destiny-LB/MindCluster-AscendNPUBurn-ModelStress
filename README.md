@@ -1,6 +1,6 @@
 # MindCluster-AscendNPUBurn-ModelStress
 
-[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。
+[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。[GitHub Actions](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress/actions/workflows/mirror-gitcode.yml) 会将分支和标签从 GitHub 单向同步到 GitCode，包括删除和强制更新。请只向 GitHub 提交变更。
 
 独立的单卡模型级 SDC 压测工具。使用固定输入、随机权重和固定上游梯度，重复计算模型前向、反向和权重梯度，通过同卡自比较检测计算不一致。
 

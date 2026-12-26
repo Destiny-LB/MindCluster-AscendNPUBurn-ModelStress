@@ -1,0 +1,51 @@
+name: Mirror to GitCode
+
+on:
+  push:
+  delete:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-gitcode
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'Destiny-LB/MindCluster-AscendNPUBurn-ModelStress'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Mirror branches and tags to GitCode
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          : "${GITCODE_TOKEN:?Missing Actions secret GITCODE_TOKEN}"
+
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          export GIT_ASKPASS="$work/askpass"
+          cat > "$GIT_ASKPASS" <<'EOF'
+          #!/usr/bin/env bash
+          case "$1" in
+            *"https://x-access-token@github.com'"*|*"https://x-access-token@github.com/"*) printf '%s\n' "$GITHUB_TOKEN" ;;
+            *"https://qq_18720559@gitcode.com'"*|*"https://qq_18720559@gitcode.com/"*) printf '%s\n' "$GITCODE_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          EOF
+          chmod 700 "$GIT_ASKPASS"
+
+          git init --bare "$work/repo.git"
+          cd "$work/repo.git"
+          refs=('+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*')
+          git fetch "https://x-access-token@github.com/${GITHUB_REPOSITORY}.git" "${refs[@]}"
+          git show-ref --verify --quiet refs/heads/main
+          git push --prune \
+            "https://qq_18720559@gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress.git" \
+            "${refs[@]}"
