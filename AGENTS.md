@@ -1,6 +1,6 @@
 # MindCluster-AscendNPUBurn-ModelStress 代跑任务单
 
-实验仓库为 [qq_18720559/MindCluster-AscendNPUBurn-ModelStress](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress)。本项目独立运行，唯一入口为 `main.py`。保留目标机已有的项目和运行环境。
+[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。可从任一仓库获取代码。复现实验时核对提交哈希，代码变更提交到 GitHub。本项目独立运行，唯一入口为 `main.py`。保留目标机已有的项目和运行环境。
 
 你是目标机上的执行 Agent。用户要在已有的昇腾 PyTorch 容器内，用指定的 Ascend 910B2C 故障卡运行单卡模型级自比较。请直接执行用户委托的阶段，保存证据，给出简短中文结论。不要只复述本文。用户指定的卡、容器、时长和停止条件优先。
 

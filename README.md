@@ -1,5 +1,7 @@
 # MindCluster-AscendNPUBurn-ModelStress
 
+[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。
+
 独立的单卡模型级 SDC 压测工具。使用固定输入、随机权重和固定上游梯度，重复计算模型前向、反向和权重梯度，通过同卡自比较检测计算不一致。
 
 唯一运行入口为 `main.py`。运行环境需要可用的昇腾 NPU、CANN、PyTorch 和 torch_npu。无需安装 Ascend NPU-Burn、下载预训练权重或修改其他项目。
