@@ -34,8 +34,8 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(cases.SUITES, ('baseline', 'coverage', 'rotation'))
         for model, expected, counts in (
             (DENSE, 16, [13]*3),
-            (QWEN, 36, [17, 17, 17, 18]),
-            (DS3, 36, [17]*4),
+            (QWEN, 36, [22]*3),
+            (DS3, 36, [22]*3),
         ):
             with self.subTest(model=model):
                 files = (cases.LIBRARY / model).glob('*.json')
@@ -57,26 +57,40 @@ class LibraryTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             runner.parse(['--suite', 'legacy'])
 
-    def test_orthogonal_cores(self):
-        for model in (DENSE, QWEN, DS3):
-            rounds = suite(model, 'rotation')
-            triples = set()
-            for rows in rounds:
-                design = []
-                for case in rows:
-                    if model == DENSE:
-                        base = min((128, 512, 2048), key=lambda n: abs(n-case.tokens))
-                        design.append((base, case.tokens-base, case.params['ffn_width']-6144))
-                    elif case.tokens != 4096:
-                        triple = (case.tokens, case.params['experts'], case.params['topk'])
-                        triples.add(triple)
-                        design.append((*triple, case.seed))
-                for i, j in itertools.combinations(range(len(design[0])), 2):
-                    self.assertEqual(len({(row[i], row[j]) for row in design[:9]}), 9)
-            if model == DENSE:
-                self.assertEqual(len(set(map(identity, itertools.chain(*rounds)))), 33)
-            else:
-                self.assertEqual(len(triples), 27)
+    def test_rotation_membership(self):
+        for model, unique in ((DENSE, 33), (QWEN, 60), (DS3, 62)):
+            with self.subTest(model=model):
+                coverage, = suite(model, 'coverage')
+                rounds = suite(model, 'rotation')
+                combined = set(map(identity, itertools.chain(*rounds)))
+                self.assertEqual(len(combined), unique)
+                self.assertTrue(set(map(identity, coverage)) <= combined)
+
+    def test_dense_rotation_boundaries(self):
+        levels = [(128, 512, 2048), (-1, 0, 1), (-1, 0, 1)]
+        for rows in suite(DENSE, 'rotation'):
+            design = []
+            for c in rows:
+                base = min(levels[0], key=lambda n: abs(n - c.tokens))
+                design.append((base, c.tokens - base, c.params['ffn_width'] - 6144))
+            for i, j in itertools.combinations(range(3), 2):
+                self.assertTrue(set(itertools.product(levels[i], levels[j])) <=
+                                {(r[i], r[j]) for r in design})
+            self.assertIn((128, 2123, 6144), {(c.tokens, c.seed, c.params['ffn_width']) for c in rows})
+
+    def test_moe_rotation_anchors(self):
+        anchors = {
+            QWEN: {(512, 128, 8, 2123, 768), (512, 128, 8, 2124, 768), (2048, 128, 8, 2124, 768)},
+            DS3: {(2048, 256, 8, 2124, 512), (4096, 256, 8, 2123, 512)},
+        }
+        for name, fixed in anchors.items():
+            seen = set()
+            for rows in suite(name, 'rotation'):
+                batch = {(c.tokens, c.params['experts'], c.params['topk'], c.seed, c.params['expert_width'])
+                         for c in rows}
+                self.assertTrue(fixed <= batch)
+                self.assertFalse((batch - fixed) & seen)
+                seen.update(batch)
 
     def test_instance_parameters_do_not_replace_methods_or_change_defaults(self):
         for name in (DS3, QWEN):
@@ -92,38 +106,44 @@ class LibraryTests(unittest.TestCase):
     def test_plan(self):
         args = runner.parse(['--model', 'all', '--suite', 'rotation'])
         self.assertIsNone(args.duration)
-        self.assertEqual(Counter(j.round for j in args.plan), {1: 47, 2: 47, 3: 47, 4: 35})
+        self.assertEqual(Counter(j.round for j in args.plan), {1: 57, 2: 57, 3: 57})
         self.assertEqual([j.model for j in args.plan[:6]], list(MODELS)*2)
-        last = runner.parse(['--model', QWEN, DS3, '--suite', 'rotation', '--round', '4'])
-        self.assertEqual(len(last.plan), 35)
-        self.assertEqual(last.plan[-1].describe()['seed'], 2125)
+        for n in (1, 2, 3):
+            one = runner.parse(['--model', 'all', '--suite', 'rotation', '--round', str(n)])
+            self.assertEqual(one.plan, [j for j in args.plan if j.round == n])
+            self.assertEqual(Counter(j.model for j in one.plan), {DENSE: 13, QWEN: 22, DS3: 22})
+        last = runner.parse(['--model', QWEN, DS3, '--suite', 'rotation', '--round', '3'])
+        self.assertEqual(len(last.plan), 44)
         args = runner.parse(['--model', DENSE, '--seq-length', '127', '--ffn-width', '6143', '6145'])
         self.assertEqual(len(args.plan), 4)
         self.assertEqual(len(runner.parse(['--model', 'all', '--suite', 'coverage']).plan), 88)
 
-    def test_coverage_timing(self):
-        args = runner.parse(['--model', 'all', '--suite', 'coverage'])
-        self.assertIsNone(args.duration)
-        report = MagicMock(args=args, info=counters())
-        with patch.object(runner, 'prepare'), patch.object(runner, 'run_case', return_value=None) as run:
-            self.assertEqual(runner.execute(report), 'PASS')
-        self.assertEqual([c.kwargs['seconds'] for c in run.call_args_list], [30] * 88)
-        for flags in ([], ['--suite', 'baseline'], ['--suite', 'rotation']):
-            self.assertEqual(runner.parse(flags).case_duration, 60)
-        self.assertEqual(runner.parse(['--suite', 'coverage', '--case-duration', '7']).case_duration, 7)
+    def test_suite_timing(self):
+        for name, count, seconds in [('baseline', 24, 60), ('coverage', 88, 30), ('rotation', 171, 30)]:
+            flags = ['--model', 'all', '--suite', name]
+            args = runner.parse(flags)
+            self.assertIsNone(args.duration)
+            report = MagicMock(args=args, info=counters())
+            with patch.object(runner, 'prepare'), patch.object(runner, 'run_case', return_value=None) as run:
+                self.assertEqual(runner.execute(report), 'PASS')
+            self.assertEqual([c.kwargs['seconds'] for c in run.call_args_list], [seconds] * count)
+            self.assertEqual(runner.parse(flags + ['--case-duration', '7']).case_duration, 7)
+        self.assertEqual(runner.parse([]).case_duration, 60)
 
     def test_joint_coverage(self):
         for name, width in ((QWEN, 768), (DS3, 512)):
-            rows, = suite(name, 'coverage')
-            design = [(c.tokens, c.params['experts'], c.params['topk'], c.seed, c.params['expert_width'])
-                      for c in rows if c.tokens != 4096]
             levels = [(128, 512, 2048), (64, 128, 256), (2, 4, 8), (2123, 2124, 2125),
                       range(width - 2, width + 3)]
-            for i, j in itertools.combinations(range(5), 2):
-                self.assertEqual({(r[i], r[j]) for r in design}, set(itertools.product(levels[i], levels[j])))
-            self.assertEqual({r[:3] for r in design}, set(itertools.product(*levels[:3])))
-            self.assertEqual(len(design), 36 if name == QWEN else 35)
-            self.assertTrue(all(c.params['expert_width'] == width for rd in suite(name, 'rotation') for c in rd))
+            for library in ('coverage', 'rotation'):
+                triples = set()
+                for rows in suite(name, library):
+                    design = [(c.tokens, c.params['experts'], c.params['topk'], c.seed, c.params['expert_width'])
+                              for c in rows if c.tokens != 4096]
+                    for i, j in itertools.combinations(range(5), 2):
+                        self.assertEqual({(r[i], r[j]) for r in design}, set(itertools.product(levels[i], levels[j])))
+                    self.assertEqual(len(design), len(rows) - int(name == DS3))
+                    triples.update(r[:3] for r in design)
+                self.assertEqual(triples, set(itertools.product(*levels[:3])))
         args = runner.parse(['--expert-width', '767', '769', '--seq-length', '512', '--seed', '2123'])
         self.assertEqual([job.describe()['expert_width'] for job in args.plan], [767, 769])
 
@@ -133,7 +153,8 @@ class LibraryTests(unittest.TestCase):
                      ['--model', 'all', '--topk', '4'], ['--model', DS3, '--experts', '65'],
                      ['--model', QWEN, '--topk', '0'], ['--model', QWEN, '--seq-length', '127'],
                      ['--model', DENSE, '--ffn-width', '0'], ['--suite', 'rotation', '--seed', '1'],
-                     ['--model', DENSE, '--suite', 'rotation', '--round', '4'],
+                     ['--model', 'all', '--suite', 'rotation', '--round', '4'],
+                     ['--model', QWEN, DS3, '--suite', 'rotation', '--round', '4'],
                      ['--round', '2'], ['--model', QWEN, QWEN]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 runner.parse(args)
