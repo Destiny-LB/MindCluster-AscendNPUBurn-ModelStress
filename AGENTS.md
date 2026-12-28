@@ -6,7 +6,7 @@
 
 ## 先定位代码
 
-可选模型为 `simplified_dense`（全连接 Transformer）、`simplified_ds3`（DeepSeek-V3）和 `simplified_qwen3`。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
+常规模型为 `simplified_dense`（全连接 Transformer）、`simplified_ds3`（DeepSeek-V3）和 `simplified_qwen3`。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
 
 ## 先确定容器和卡
 
@@ -36,6 +36,14 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 - 新的自比较默认保存 digests.jsonl，四线程异步采集全量输入和参考输出。取回报告时保持 summary.json、plan.json、digests.jsonl 和 events.jsonl 在原目录。采集前确认容器内能读取宿主机的驱动版本文件（默认 /usr/local/Ascend/driver/version.info，也可通过 ASCEND_DRIVER_HOME 指定目录）。核对 digests.cases、digests.collection_s 和 digests.wait_s。仅当用户明确要求关闭摘要时传 --no-digest。
 - 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
+
+## 投影层实验任务
+
+若用户要求验证投影层实验，按下方通用流程构造 probe，设置 `models=(all)`，先用 `selection=(--suite projection)`，再独立用 `selection=(--suite transfer)`。分别运行并保留两套报告。仅要求其中一套时只跑该套。每套在各张指定卡上采用相同计划，避免用 `--duration` 截断。两套独立判读，一套发现异常仍保留另一套的验证机会。仅在用户指定基准且同套双方完整 PASS 时进行横向比较。
+
+- projection 共 16 组，冒烟 48 步，默认计时 8 分钟。按子图、tokens、hidden、width、precision、profile、seed 汇报首错与检查点。区分 FFN 的 gate_up、swiglu、down、out 以及 MLA 拆分前的 kv。
+- transfer 共 11 组，冒烟 33 步，默认计时 5 分 30 秒。分开汇报 linear_probe 4 组和 swiglu_block、ffn_block 共 7 组。只有前者出错时，结论为独立 MatMul 对照命中，模型子图未复现。核对 sigma3、sigma8 两对子图的 Down 权重摘要。HF32 用 float32 存储，不与 FP32 跨组判错。
+- 上游算子级对照只在用户委托时另跑。根据实际加载的配置核实 M/K/N、dtype、pattern，不能只按用例编号反推。对照已知好卡和故障卡时，记录每套首个异常的耗时、异常组数、参考失败组数、异常步数及总步数。无需把原始日志发到仓库。
 
 ## 运行模型压测
 

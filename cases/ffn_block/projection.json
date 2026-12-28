@@ -1,0 +1,20 @@
+{
+  "model": "ffn_block",
+  "suite": "projection",
+  "rounds": [
+    [
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "normal"},
+      {"tokens": 4096, "seed": 2124, "hidden": 4096, "width": 11056, "precision": "fp16", "profile": "sparse"},
+      {"tokens": 4096, "seed": 2125, "hidden": 4096, "width": 11056, "precision": "bf16", "profile": "small"},
+      {"tokens": 4096, "seed": 2126, "hidden": 4096, "width": 11056, "precision": "hf32", "profile": "wide"},
+      {"tokens": 8192, "seed": 2126, "hidden": 2048, "width": 4096, "precision": "fp16", "profile": "normal"},
+      {"tokens": 8192, "seed": 2125, "hidden": 2048, "width": 4096, "precision": "fp32", "profile": "sparse"},
+      {"tokens": 8192, "seed": 2124, "hidden": 2048, "width": 4096, "precision": "hf32", "profile": "small"},
+      {"tokens": 8192, "seed": 2123, "hidden": 2048, "width": 4096, "precision": "bf16", "profile": "wide"},
+      {"tokens": 129, "seed": 2124, "hidden": 2048, "width": 6145, "precision": "bf16", "profile": "normal"},
+      {"tokens": 129, "seed": 2123, "hidden": 2048, "width": 6145, "precision": "hf32", "profile": "sparse"},
+      {"tokens": 129, "seed": 2126, "hidden": 2048, "width": 6145, "precision": "fp32", "profile": "small"},
+      {"tokens": 129, "seed": 2125, "hidden": 2048, "width": 6145, "precision": "fp16", "profile": "wide"}
+    ]
+  ]
+}

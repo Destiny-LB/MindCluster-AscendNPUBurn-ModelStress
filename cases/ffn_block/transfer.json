@@ -1,0 +1,14 @@
+{
+  "model": "ffn_block",
+  "suite": "transfer",
+  "rounds": [
+    [
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "model"},
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp16", "profile": "model"},
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "bf16", "profile": "model"},
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "hf32", "profile": "model"},
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "sigma3"},
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "sigma8"}
+    ]
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "model": "mla_projection",
+  "suite": "projection",
+  "rounds": [
+    [
+      {"tokens": 8192, "seed": 2125, "hidden": 12288, "width": 576, "precision": "hf32", "profile": "normal"},
+      {"tokens": 8192, "seed": 2126, "hidden": 12288, "width": 576, "precision": "bf16", "profile": "sparse"},
+      {"tokens": 8192, "seed": 2123, "hidden": 12288, "width": 576, "precision": "fp16", "profile": "small"},
+      {"tokens": 8192, "seed": 2124, "hidden": 12288, "width": 576, "precision": "fp32", "profile": "wide"}
+    ]
+  ]
+}

@@ -7,15 +7,20 @@ def nonfinite_keys(keys, gold):
     return [k for k, ok in zip(keys, finite) if not ok]
 
 
+def dtype_name(model, key):
+    if getattr(model, 'dtype', ''):
+        return model.dtype
+    return 'float32' if key in getattr(model, 'FP32', ()) else 'bfloat16'
+
+
 def differences(model, gold, values):
     import torch
     if gold.keys() != set(model.KEYS) or values.keys() != gold.keys():
         raise RuntimeError('Unexpected checkpoint set')
-    fp32 = getattr(model, 'FP32', ())
     diffs = []
     for key in model.KEYS:
         a, b = gold[key], values[key]
-        dtype = torch.float32 if key in fp32 else torch.bfloat16
+        dtype = getattr(torch, dtype_name(model, key))
         if a.shape != b.shape or a.dtype != dtype or b.dtype != dtype:
             raise RuntimeError('Unexpected shape/dtype at ' + key)
         if key in model.DW and dtype == torch.bfloat16:

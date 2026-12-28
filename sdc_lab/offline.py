@@ -7,8 +7,9 @@ from pathlib import Path
 import re
 import sys
 
-from .cases import SUITES, _unique_keys
-from .models import MODELS
+from .cases import EXPERIMENTS, SUITES, _unique_keys, expand
+from .compare import dtype_name
+from .models import MODELS, resolve
 
 
 def require(ok, message):
@@ -26,10 +27,11 @@ def read(path):
 
 def identity(job):
     """The slot records execution order, not case identity."""
-    spec = MODELS[job['model']]
+    spec = resolve(job['model'])
     params = {'tokens', 'seed', *spec.PARAMETERS}
     require(set(job) == params | {'model', 'round', 'slot'}, 'Invalid plan fields')
-    require(all(type(job[k]) is int for k in params | {'round', 'slot'}), 'Invalid case parameters')
+    require(all(type(job[k]) is int for k in ('tokens', 'seed', 'round', 'slot')), 'Invalid case parameters')
+    expand(spec, [job['tokens']], [job['seed']], **{k: [job[k]] for k in spec.PARAMETERS})
     require(job['round'] > 0 and job['slot'] > 0 and job['tokens'] > 0, 'Invalid plan position')
     return tuple(sorted((k, v) for k, v in job.items() if k != 'slot'))
 
@@ -55,13 +57,15 @@ class Snapshot:
         require(re.fullmatch('[0-9a-f]{32}', self.run_id), 'Invalid report identity')
         self.label = summary['args'].get('label', '')
         self.suite = summary['args']['suite']
-        require(self.suite in (None, *SUITES), 'Unknown suite')
+        require(self.suite in (None, *SUITES, *EXPERIMENTS), 'Unknown suite')
         self.env = {k: summary['env'][k] for k in ('arch', 'python', 'device_name', 'torch', 'torch_npu')}
         self.env.update({k: meta[k] for k in ('driver', 'cann', 'models_sha256')})
         require(all(isinstance(v, str) and v for v in self.env.values()), 'Incomplete runtime metadata')
         require(meta['algorithm'] == 'sha256', 'Unknown digest algorithm')
         plan = read(path / 'plan.json')
         require(isinstance(plan, list) and plan and len(plan) == summary['planned_cases'], 'Invalid plan')
+        allowed = EXPERIMENTS.get(self.suite, MODELS)
+        require(all(job['model'] in allowed for job in plan), 'Unknown model for suite')
         self.plan = Counter(identity(job) for job in plan)
         require(set(summary['args']['models']) == {job['model'] for job in plan}, 'Model list differs from plan')
         n = summary['cases']
@@ -79,12 +83,11 @@ class Snapshot:
                 job = plan[pos]
                 require(row['run_id'] == self.run_id and row['pair'] == 'AB' and row['cycle'] == cycle + 1
                         and all(row[k] == v for k, v in job.items()), 'Digest does not match run and plan')
-                spec = MODELS[job['model']]
+                spec = resolve(job['model'], job)
                 check_tensors(row['inputs'], [*spec.INPUTS, *('weight.' + k[1:] for k in spec.DW)])
                 check_tensors(row['outputs'], spec.KEYS)
-                fp32 = getattr(spec, 'FP32', ())
                 for key, tensor in row['outputs'].items():
-                    dtype = 'torch.float32' if key in fp32 else 'torch.bfloat16'
+                    dtype = 'torch.' + dtype_name(spec, key)
                     require(tensor['dtype'] == dtype, 'Unexpected checkpoint dtype: ' + key)
                 self.rows[identity(job)].append(row)
         require(len(seen) == n, 'Incomplete digest file')

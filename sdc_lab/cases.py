@@ -4,6 +4,8 @@ import itertools
 import json
 from pathlib import Path
 
+from .models.projection import SUITES as EXPERIMENTS
+
 LIBRARY = Path(__file__).resolve().parents[1] / 'cases'
 SUITES = ('baseline', 'coverage', 'rotation')
 
@@ -40,11 +42,16 @@ def expand(spec, lengths=None, seeds=None, *, smoke=False, **params):
     choices = []
     for key, (default, allowed) in schema.items():
         values = params.get(key, [default])
-        if not values or any(type(v) is not int or v not in allowed for v in values):
+        if not values or any(type(v) is not type(default) or v not in allowed for v in values):
             raise ValueError('%s must be one of %s' % (key, list(allowed)))
         choices.append(values)
-    return [ModelCase(t, s, dict(zip(schema, values)))
-            for t, s, *values in itertools.product(lengths, seeds, *choices)]
+    result = []
+    for t, s, *values in itertools.product(lengths, seeds, *choices):
+        row = dict(zip(schema, values))
+        if hasattr(spec, 'validate'):
+            spec.validate(t, **row)
+        result.append(ModelCase(t, s, row))
+    return result
 
 
 def _unique_keys(pairs):
@@ -57,7 +64,7 @@ def _unique_keys(pairs):
 
 
 def load_suite(name, spec, suite, root=LIBRARY):
-    if suite not in SUITES:
+    if suite not in SUITES and name not in EXPERIMENTS.get(suite, ()):
         raise ValueError('Unknown suite: %s' % suite)
     path = Path(root) / name / (suite + '.json')
     try:

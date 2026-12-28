@@ -1,0 +1,9 @@
+{
+  "model": "swiglu_block",
+  "suite": "transfer",
+  "rounds": [
+    [
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "model"}
+    ]
+  ]
+}

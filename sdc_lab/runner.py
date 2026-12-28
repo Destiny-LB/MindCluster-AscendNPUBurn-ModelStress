@@ -5,10 +5,10 @@ import json
 import sys
 import traceback
 
-from .cases import SUITES, dimensions, expand, load_suite, schedule
+from .cases import EXPERIMENTS, SUITES, dimensions, expand, load_suite, schedule
 from .digests import DigestWriter
 from .execution import prepare, run_case
-from .models import MODELS
+from .models import MODELS, projection, resolve
 from .report import Report, now
 
 
@@ -16,9 +16,9 @@ def parse(argv=None):
     p = argparse.ArgumentParser(
         description='Single-NPU model stress testing for silent data corruption',
         epilog='Offline comparison: main.py --compare --reference DIR --target DIR [DIR ...]')
-    p.add_argument('--model', nargs='+', choices=[*sorted(MODELS), 'all'], default=['simplified_qwen3'])
+    p.add_argument('--model', nargs='+', choices=[*sorted(MODELS), *projection.SPECS, 'all'])
     p.add_argument('--list-models', action='store_true', help='List registered models and exit')
-    p.add_argument('--suite', choices=SUITES, help='Run a saved suite once unless --duration is set')
+    p.add_argument('--suite', choices=(*SUITES, *EXPERIMENTS), help='Run a saved suite once unless --duration is set')
     p.add_argument('--round', type=int, help='Select one rotation round (1-based)')
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--check-env', action='store_true')
@@ -40,12 +40,19 @@ def parse(argv=None):
     args = p.parse_args(argv)
     if args.list_models:
         print('\n'.join(sorted(MODELS)))
+        for suite, names in EXPERIMENTS.items():
+            print('--suite', suite, *names)
         p.exit()
+    available = EXPERIMENTS.get(args.suite, tuple(MODELS))
+    if args.model is None:
+        args.model = ['all'] if args.suite in EXPERIMENTS else ['simplified_qwen3']
     if 'all' in args.model and args.model != ['all']:
         p.error('Use --model all alone')
     if len(set(args.model)) != len(args.model):
         p.error('Duplicate model')
-    args.models = list(MODELS) if args.model == ['all'] else args.model
+    args.models = list(available) if args.model == ['all'] else args.model
+    if not set(args.models) <= set(available):
+        p.error('Models for this selection: ' + ', '.join(available))
     args.model = args.models[0] if len(args.models) == 1 else 'multi'
     if args.device < 0:
         p.error('Device index must be nonnegative')
@@ -68,7 +75,7 @@ def parse(argv=None):
         args.duration = 3600
     libraries = {}
     for name in args.models:
-        spec = MODELS[name]
+        spec = resolve(name)
         try:
             if args.suite:
                 libraries[name] = load_suite(name, spec, args.suite)
@@ -89,7 +96,7 @@ def execute(report):
     args, info = report.args, report.info
     for name in args.models:
         report.context = dict(model=name)
-        prepare(MODELS[name], args.device, report)
+        prepare(resolve(name), args.device, report)
     if args.check_env:
         return 'ENV_OK'
     if args.no_digest:
@@ -114,7 +121,7 @@ def run_plan(report):
                 break
             seconds = min(seconds, left)
         report.context = dict(job.describe(), cycle=i // len(args.plan) + 1, case=i + 1)
-        status = run_case(MODELS[job.model], job.case, report, seconds=seconds,
+        status = run_case(resolve(job.model, job.case.params), job.case, report, seconds=seconds,
                           smoke=args.smoke, stop_on_error=args.stop_on_error)
         if report.digests is not None:
             report.digests.finish()
@@ -137,7 +144,7 @@ def main():
         from .offline import main as compare_main
         return compare_main(sys.argv[1:])
     args = parse()
-    keys = {m: MODELS[m].KEYS for m in args.models}
+    keys = {m: resolve(m).KEYS for m in args.models}
     report = Report(args, keys[args.model] if len(keys) == 1 else keys)
     try:
         status = execute(report)

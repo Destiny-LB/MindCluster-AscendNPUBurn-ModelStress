@@ -59,7 +59,7 @@ class Checkpoints:
         if len(weights) != len(dw_names):
             raise ValueError('Weight gradient names must match model weights')
         grads = torch.autograd.grad(out, (x,) + weights, dy)
-        self.values.update(zip(['dx'] + dw_names, grads))
+        self.values.update(zip(('dx', *dw_names), grads))
         expected = set(self.forward + self.backward + dw_names)
         if self.values.keys() != expected:
             raise RuntimeError('Unexpected checkpoint set: %s' % (expected ^ self.values.keys()))
