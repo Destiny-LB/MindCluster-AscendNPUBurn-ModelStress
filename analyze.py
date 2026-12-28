@@ -1,4 +1,4 @@
-"""Summarize a single FFN scaling or MLA coverage pass per card without torch."""
+"""Summarize matched FFN or MLA experiment reports without torch."""
 import argparse
 import datetime
 import json
@@ -186,16 +186,88 @@ def markdown(result):
     return '\n'.join(lines) + '\n'
 
 
+def bridge_run(path):
+    from sdc_lab import mla_bridge as bridge
+    report = read(path / 'bridge.json')
+    rows = report['rows']
+    require(report['case'] == bridge.CASE and report['steps'] > 0, '桥接实验计划不符')
+    require(''.join(r['group'] for r in rows) == ('AFEDCB' if report['reverse'] else 'ABCDEF'),
+            '桥接实验组次不完整')
+    require(bridge.check(rows) == report['kv_differences_vs_A'], '同操作数核对结果不符')
+    status = 'MISMATCH' if report['kv_differences_vs_A'] else 'PASS'
+    for r in rows:
+        g = r['group']
+        pair = r['pair']
+        require(pair == 'native' if g == 'A' else pair in ('AB', 'AC', 'BC', None), '参考状态不符')
+        require(r['steps'] == (report['steps'] if pair else 0) and 0 <= r['errors'] <= r['steps'],
+                '测量步数不符')
+        if pair:
+            keys = ['kv'] if g == 'A' else bridge.PARTIAL.get(g, bridge.FULL).KEYS
+            require(set(r['reference']) == set(keys), '参考检查点不完整')
+        if not pair:
+            status = 'UNSTABLE_REFERENCE'
+        elif status == 'PASS' and (r['errors'] or pair not in ('native', 'AB')):
+            status = 'MISMATCH'
+    require(report['status'] == status, '报告未完成或异常计数与状态不一致')
+    return report
+
+
+def analyze_bridge(reference, target):
+    ref, test = bridge_run(reference), bridge_run(target)
+    require(ref['status'] == 'PASS' and ref['label'] and test['label'] and ref['label'] != test['label']
+            and reference.resolve() != target.resolve(), '需要不同卡的报告且基准必须通过')
+    require(all(ref[k] == test[k] for k in ('models', 'case', 'seed', 'steps', 'reverse', 'native')),
+            '两卡代码或实验条件不一致')
+    for k in ('device_name', 'torch', 'torch_npu', 'driver', 'cann'):
+        require(ref['env'][k] and ref['env'][k] == test['env'][k], '缺少或不匹配的环境信息 ' + k)
+    lines = [f"# MLA 六组对照 · FP16 · seed {ref['seed']} · 每组 {ref['steps']} 步", '',
+             f"基准 {ref['label']} {ref['status']}　目标 {test['label']} {test['status']}", '',
+             '|组|基准异常/步|目标参考|目标异常/步|首次异常步|测量异常键及次数|参考分歧键|',
+             '|---|---|---|---|---|---|---|']
+    inputs, outputs = {}, {}
+    for a, b in zip(ref['rows'], test['rows']):
+        g = a['group']
+        diff = [k for k in ('left', 'right', 'raw', 'dy') if a.get(k) != b.get(k)]
+        if diff:
+            inputs[g] = diff
+        if test['status'] == 'PASS' and not diff:
+            diff = [k for k, v in a['reference'].items() if v != b['reference'][k]]
+            if diff:
+                outputs[g] = diff
+        keys = ', '.join(f'{k} × {v}' for k, v in b['keys'].items())
+        refs = {k for e in b.get('events', []) for keys_ in e.get('mismatches', {}).values() for k in keys_}
+        refs.update(k for e in b.get('events', []) if e['kind'] == 'NONFINITE_REFERENCE' for k in e['keys'])
+        measured = f"{b['errors']}/{b['steps']}" if b['steps'] else '跳过'
+        lines.append(f"|{g}|0/{a['steps']}|{b['pair'] or '无法建立'}|{measured}|"
+                     f"{b['first_step'] or '—'}|{keys or '—'}|{', '.join(sorted(refs)) or '—'}|")
+    status = ('INCONCLUSIVE' if test['status'] != 'PASS' else 'INPUT_MISMATCH' if inputs else
+              'MISMATCH' if outputs else 'PASS')
+    lines.extend(['', f"横向比较　{status}。目标自检异常时只核对输入并保留组内证据。",
+                  f"跨卡输入或操作数差异　{inputs or '无'}",
+                  f"目标 B–D 与 A 的 kv 参考差异组　{test['kv_differences_vs_A'] or '无可见差异'}",
+                  "A 使用上游单份参考，B–F 使用独立参考仲裁。跳过组无测量结论。"])
+    if outputs:
+        lines.append(f"跨卡参考差异　{outputs}")
+    if not test['rows'][0]['errors']:
+        lines.append("A 未复现异常，无法判断此前的算子异常在哪一步消失。")
+    return dict(reference=ref, target=test, comparison=dict(status=status, inputs=inputs, outputs=outputs)), '\n'.join(lines)+'\n'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bridge', action='store_true', help='Read paired MLA bridge.json reports')
     parser.add_argument('--reference', required=True, type=Path)
     parser.add_argument('--target', required=True, type=Path)
     parser.add_argument('--output', default=Path('results'), type=Path)
     args = parser.parse_args()
     try:
-        result = analyze(args.reference, args.target)
-        text = markdown(result)
-        prefix = result['reference']['suite'].split('_')[0]
+        if args.bridge:
+            result, text = analyze_bridge(args.reference, args.target)
+            prefix = 'bridge'
+        else:
+            result = analyze(args.reference, args.target)
+            text = markdown(result)
+            prefix = result['reference']['suite'].split('_')[0]
         folder = args.output / datetime.datetime.now(datetime.timezone.utc).strftime(prefix + '_%Y%m%dT%H%M%S_%fZ')
         folder.mkdir(parents=True)
         (folder / 'report.md').write_text(text, encoding='utf-8')

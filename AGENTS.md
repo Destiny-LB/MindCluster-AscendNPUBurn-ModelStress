@@ -1,6 +1,6 @@
 # MindCluster-AscendNPUBurn-ModelStress 代跑任务单
 
-[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。可从任一仓库获取代码。复现实验时核对提交哈希，代码变更提交到 GitHub。本项目独立运行，唯一入口为 `main.py`。保留目标机已有的项目和运行环境。
+[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。可从任一仓库获取代码。复现实验时核对提交哈希，代码变更提交到 GitHub。独立压测入口为 `main.py`。实验四单独调用上游 MatMul 子用例。保留目标机已有的项目和运行环境。
 
 你是目标机上的执行 Agent。用户要在已有的昇腾 PyTorch 容器内，用指定的 Ascend 910B2C 故障卡运行单卡模型级自比较。请直接执行用户委托的阶段，保存证据，给出简短中文结论。不要只复述本文。用户指定的卡、容器、时长和停止条件优先。
 
@@ -38,9 +38,32 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 - 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
 
-## experiment 当前任务 · MLA 十二组
+## experiment 当前任务 · 实验四 MatMul 到 MLA 六组对照
 
-用户委托当前实验或 MLA 实验三时，仅跑 `mla_coverage`。仅当用户明确点名 FFN 五组时改用 `ffn_scaling`。两项共用下面的流程，分别生成报告。长期分支为 `main` 和 `experiment`。更新旧克隆时先核实 origin 指向主仓，执行 `git fetch --prune origin`。本地有改动或分支冲突时保留原工作目录，使用 `git worktree add --detach <新的空闲路径> origin/experiment`。记录两卡使用的同一提交。
+用户委托当前实验或实验四时执行本节。使用 `experiment` 分支的同一提交，仅在用户指定的故障机上以物理 15 为基准、6 为目标。核对实际型号，保留原始 device_name。按前文确认卡空闲、逻辑映射、驱动版本和容器。两个进程应使用同一环境。不要在两张卡之间传输张量。
+
+1. 使用已有可运行 NPU-Burn 26.2.0 MatMul 的容器。确保 PY 指向对应 Python，能读取驱动版本。优先自动定位已安装的 `ascend_npu_burn`，也可给命令追加 `--burn-root` 指向含 benchmarks、common 的可信安装目录。若导入失败，检查 CANN 环境和安装位置。禁止用手写 MatMul 代替 A 组。
+2. 每张卡在项目根目录执行下列 Bash。D 为核实后的逻辑号，P 为对应物理号。每次使用新的 OUT，保留退出码及每个目录的 bridge.json。
+
+```bash
+OUT=$(mktemp -d "${RESULTS:-.}/bridge-${P:?}.XXXXXXXX")
+bridge() {
+    local tag=$1 rc=0
+    shift
+    "${PY:-python3}" -B -m sdc_lab.mla_bridge --device "${D:?}" --label "physical-$P" --output "$OUT/$tag" "$@" || rc=$?
+    printf 'physical=%s output=%s exit=%s\n' "$P" "$OUT/$tag" "$rc"
+    return "$rc"
+}
+bridge smoke --steps 3 --seed 2123
+```
+
+3. 冒烟通过且委托包含正式测量时，先运行 `bridge formal --steps 2100 --seed 2123`。第二轮为 `bridge reverse --steps 2100 --seed 2136 --reverse`，保持 A 在首位。用户只要求一轮时仅做第一轮。若目标自检异常（2、3），保存报告，按用户指定的停止条件处理。若用户明确要求异常后继续，使用 if 捕获退出码。环境错误、中断、基准自检异常时停止分析并报告原因。
+4. 同阶段按卡配对，用 `python3 analyze.py --bridge --reference "$REF" --target "$TARGET" --output "$OUT"` 汇总。REF 和 TARGET 是直接包含 bridge.json 的目录。各轮分别展示 report.md，保留 analysis.json。分析进程退出 0 只表示汇总成功。A 使用原生单份参考和异步校验。B–F 分开报告参考分歧、测量异常和首个异常步，区分 kv 与梯度。目标卡自检异常时横向结果为 INCONCLUSIVE。输入摘要存在差异时标清对应组和字段。
+5. 先看 A 是否命中。A 没命中时不能据此判定故障消失或 RMSNorm 掩盖故障。A–D 同操作数，E 改变归一化与反向链，F 更换数据来源。两轮同时改变 seed 和顺序，不单独归因。记录完整状态，勿将单独 A/B 命中计入模型检出。
+
+## experiment 实验三 · MLA 十二组
+
+用户委托 MLA 实验三时，仅跑 `mla_coverage`。仅当用户明确点名 FFN 五组时改用 `ffn_scaling`。两项共用下面的流程，分别生成报告。长期分支为 `main` 和 `experiment`。更新旧克隆时先核实 origin 指向主仓，执行 `git fetch --prune origin`。本地有改动或分支冲突时保留原工作目录，使用 `git worktree add --detach <新的空闲路径> origin/experiment`。记录两卡使用的同一提交。
 
 1. 按用户指定的基准卡、目标卡分别核实设备映射。此次约定物理卡 15 为基准、6 为目标，仅适用于用户指定的故障卡机器。没有这对卡时不要自行替换。核对两卡的驱动、CANN、torch、torch_npu 和芯片型号。仅在用户指定卡空闲时运行。
 2. 在容器的项目目录内为每张卡分别设好 D 和 P。先核对计划与环境，再执行同一阶段。保留每次的 Report 目录和退出码。下面 Bash 函数会原样返回异常退出码，在启用 set -e 时用 if 接收。
