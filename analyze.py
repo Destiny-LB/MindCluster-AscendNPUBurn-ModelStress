@@ -1,0 +1,175 @@
+"""Summarize one FFN scaling pass per card. No torch or NPU needed."""
+import argparse
+import datetime
+import json
+from pathlib import Path
+
+from sdc_lab import offline, runner
+from sdc_lab.models.projection import FFN_SCALES, SPECS
+from sdc_lab.offline import read, require
+
+
+def summarize(job, events):
+    group, scale, gain = FFN_SCALES[job['profile']]
+    end, = [e for e in events if e['kind'] in ('CASE_DONE', 'CASE_SKIPPED')]
+    skip = end['kind'] == 'CASE_SKIPPED'
+    arb = next((e for e in events if e['kind'] == 'REFERENCE_ARBITRATION'), None)
+    pair = arb['pair'] if arb else 'AB'
+    require((pair is None) == skip, '参考仲裁与跳过记录不一致')
+    steps = 0 if skip else end['case_steps']
+    errors = 0 if skip else end['case_errors']
+    signatures = end.get('error_signatures', [])
+    require((skip or steps > 0) and 0 <= errors <= steps and
+            sum(s['count'] for s in signatures) == errors, '测量计数不一致')
+    keys = {k for s in signatures for k in s['keys']}
+    if arb:
+        keys.update(k for diff in arb['mismatches'].values() for k in diff)
+    keys.update(k for e in events if e['kind'] == 'NONFINITE_REFERENCE' for k in e['keys'])
+    details = [e for e in events if e['kind'] == 'DETAIL']
+    return dict(group=group, profile=job['profile'], scale=scale, dy_gain=gain, pair=pair,
+                skipped=skip, steps=steps, errors=errors, rate=errors / steps if steps else None,
+                keys=sorted(keys), signatures=signatures, arbitration=arb, details=details,
+                first_step=next((e['case_step'] for e in events if e['kind'] == 'MISMATCH'), None))
+
+
+def load_run(path):
+    info = read(path / 'summary.json')
+    args = info['args']
+    plan = [job.describe() for job in runner.parse(['--suite', 'ffn_scaling']).plan]
+    require(args['suite'] == 'ffn_scaling' and args['duration'] is None and
+            read(path / 'plan.json') == plan and info['planned_cases'] == len(plan),
+            '需要当前 ffn_scaling 单遍计划')
+    require(info['status'] in ('PASS', 'MISMATCH', 'UNSTABLE_REFERENCE'), '自检未完成或运行异常')
+    buckets = [[] for _ in plan]
+    with (path / 'events.jsonl').open(encoding='utf-8-sig') as f:
+        for line in f:
+            event = offline.load_json(line)
+            if 'case' not in event:
+                continue
+            i = event['case'] - 1
+            require(0 <= i < len(plan) and event['cycle'] == 1 and
+                    all(event[k] == v for k, v in plan[i].items()), '事件与计划不一致')
+            buckets[i].append(event)
+    rows = [summarize(job, events) for job, events in zip(plan, buckets)]
+    skips = sum(r['skipped'] for r in rows)
+    refs = sum(r['pair'] != 'AB' for r in rows)
+    errors = sum(r['errors'] for r in rows)
+    status = 'UNSTABLE_REFERENCE' if skips else 'MISMATCH' if refs or errors else 'PASS'
+    require(info['status'] == status and info['cases'] == len(rows) - skips and
+            info['skipped_cases'] == skips and info['reference_errors'] == refs and
+            info['errors'] == errors and info['total_errors'] == refs + errors and
+            info['steps'] == sum(r['steps'] for r in rows), '汇总与事件计数不一致')
+    env = {k: info['env'][k] for k in ('arch', 'python', 'device_name', 'torch', 'torch_npu')}
+    env.update({k: info.get('digests', {}).get(k) for k in ('models_sha256', 'driver', 'cann')})
+    return dict(path=str(path), run_id=info['run_id'], label=args['label'], status=status,
+                smoke=args['smoke'], seconds=args['case_duration'], env=env, rows=rows)
+
+
+def controls(snapshot):
+    """Check the experimental design on the known-good card only."""
+    rows = {FFN_SCALES[row['profile']][0]: row
+            for entries in snapshot.rows.values() for row in entries}
+    out = {k: row['outputs'] for k, row in rows.items()}
+    forward = SPECS['ffn_block'].forward
+    backward = ('d_gate_up', 'd_norm', 'dWgate_up')
+    diff = {a+b: [k for k in keys if out[a][k] != out[b][k]]
+            for a, b, keys in [('A', 'O', forward), ('G', 'P', forward),
+                               ('A', 'P', backward), ('G', 'O', backward)]}
+    # Equality alone would also pass if all five profiles collapsed to one.
+    for a, b, changed in [('A', 'O', 'dy'), ('G', 'P', 'dy'),
+                          ('A', 'D', 'weight.Wdown'), ('D', 'G', 'weight.Wdown')]:
+        lhs, rhs = rows[a]['inputs'], rows[b]['inputs']
+        diff.setdefault(a+b, []).extend(k for k in lhs if (lhs[k] != rhs[k]) != (k == changed))
+    diff['AG'] = [k for k in ('down', 'dWgate_up') if out['A'][k] == out['G'][k]]
+    return diff
+
+
+def interpret(result):
+    if any(result['control_differences'].values()):
+        return '基准卡未复现预期对照关系，暂不推断敏感因素。'
+    if result['comparison']['status'] == 'INPUT_MISMATCH':
+        return '输入或权重不一致，先核对测试条件。'
+    hits = {r['group'] for r in result['target']['rows'] if r['errors'] or r['pair'] != 'AB'}
+    if 'G' not in hits:
+        return 'G 组自检未复现异常，暂不推断敏感因素。'
+    # D is the historical sigma3 control, outside the 2x2 design.
+    pattern = hits - {'D'}
+    if pattern == {'G', 'O'}:
+        return 'G/O 自检异常，优先复核反向梯度幅度及异常检查点是否一致。'
+    if pattern == {'G', 'P'}:
+        return 'G/P 自检异常，优先复核高幅度激活和权重路径。'
+    if pattern == {'G'}:
+        return '仅 G 在四组对照中出现自检异常，需复核组合效应。'
+    return '多种条件下出现自检异常，无法分离单一敏感因素。'
+
+
+def analyze(reference, target):
+    ref, test = load_run(reference), load_run(target)
+    require(ref['run_id'] != test['run_id'], '不能把同一份报告作为基准和目标')
+    require(not ref['label'] or ref['label'] != test['label'], '请为两张卡指定不同标签')
+    require(ref['env'] == test['env'] and all(ref['env'].values()), '运行环境不一致或缺少摘要元数据')
+    require(ref['smoke'] == test['smoke'] and (ref['smoke'] or ref['seconds'] == test['seconds']),
+            '不能混用不同测量计划')
+    require(ref['status'] == 'PASS', '指定基准卡自检未通过，无法作为对照')
+    snapshot = offline.Snapshot(reference)
+    comparison = (offline.compare(snapshot, offline.Snapshot(target)) if test['status'] == 'PASS'
+                  else dict(status='INCONCLUSIVE', compared_cases=0))
+    result = dict(reference=ref, target=test, control_differences=controls(snapshot), comparison=comparison)
+    result['note'] = interpret(result)
+    return result
+
+
+def measurement(r):
+    if r['skipped']:
+        return '跳过'
+    return f"{r['errors']}/{r['steps']} ({r['rate']:.2%})"
+
+
+def markdown(result):
+    a, b = result['reference'], result['target']
+    mode = '冒烟' if a['smoke'] else f"每组 {a['seconds']} 秒"
+    lines = [f"# FFN 五组对照 · {mode} · FP32 · seed 2123", '',
+             f"基准 {a['label']} {a['status']}　目标 {b['label']} {b['status']}", '',
+             '|组|激活与权重|dy 倍率|基准异常步/总步|目标参考|目标异常步/总步|首次异常步|异常检查点|',
+             '|---|---:|---:|---|---|---|---:|---|']
+    for ref, r in zip(a['rows'], b['rows']):
+        pair = {None: '无法建立', 'AB': 'AB', 'AC': '仲裁 AC', 'BC': '仲裁 BC'}[r['pair']]
+        lines.append(f"|{r['group']}|{r['scale']:g}|{r['dy_gain']:g}|{measurement(ref)}|{pair}|"
+                     f"{measurement(r)}|{r['first_step'] or '—'}|{', '.join(r['keys']) or '—'}|")
+    diffs = [p + ' ' + ', '.join(v) for p, v in result['control_differences'].items() if v]
+    cmp = result['comparison']
+    lines.extend(['', '基准卡组间摘要核对　' + ('，'.join(diffs) if diffs else '符合预期'),
+                  '', f"横向比较　{cmp['status']}（{cmp['compared_cases']} 组）", '', result['note'],
+                  '', '参考分歧含仲裁恢复和跳过。异常率只统计测量阶段。单轮对照无法定位硬件故障。'])
+    for c in cmp.get('cases', []):
+        if c['keys']:
+            lines.append(f"\n- 横向差异 {c['profile']}　{c['status']}　{', '.join(c['keys'])}")
+    for r in b['rows']:
+        for e in r['details']:
+            phase = '参考 AB' if 'pair' in e else f"测量第 {e['case_step']} 步"
+            counts = ', '.join(f"{d['key']} × {d['count']}" for d in e['differences'])
+            lines.append(f"\n- {r['group']} {phase}　{counts}")
+    return '\n'.join(lines) + '\n'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--reference', required=True, type=Path)
+    parser.add_argument('--target', required=True, type=Path)
+    parser.add_argument('--output', default=Path('results'), type=Path)
+    args = parser.parse_args()
+    try:
+        result = analyze(args.reference, args.target)
+        text = markdown(result)
+        folder = args.output / datetime.datetime.now(datetime.timezone.utc).strftime('ffn_%Y%m%dT%H%M%S_%fZ')
+        folder.mkdir(parents=True)
+        (folder / 'report.md').write_text(text, encoding='utf-8')
+        (folder / 'analysis.json').write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
+    except offline.INVALID as exc:
+        parser.error(str(exc))
+    print(text)
+    print('Report:', folder.resolve())
+
+
+if __name__ == '__main__':
+    main()

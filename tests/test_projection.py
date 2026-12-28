@@ -12,6 +12,20 @@ from sdc_lab.models import projection as p, resolve
 
 
 class DesignTests(unittest.TestCase):
+    def test_scaling_plan(self):
+        jobs = runner.parse(['--suite', 'ffn_scaling']).plan
+        self.assertEqual([j.case.params['profile'] for j in jobs],
+                         ['sigma1', 'sigma3', 'sigma8', 'sigma1_dy64', 'sigma8_dy_div64'])
+        for j in jobs:
+            row = j.describe()
+            offline.identity(row)
+            self.assertEqual((j.model, row['precision'], row['seed']), ('ffn_block', 'fp32', 2123))
+            self.assertEqual((row['tokens'], row['hidden'], row['width']), p.LARGE)
+        with self.assertRaises(ValueError):
+            offline.identity(dict(row, precision='bf16'))
+        with self.assertRaises(ValueError):
+            offline.identity(dict(row, model='linear_probe'))
+
     def test_pairwise_balance(self):
         plan = runner.parse(['--suite', 'projection']).plan
         self.assertEqual(len(plan), 16)
@@ -86,6 +100,20 @@ class BlockTests(unittest.TestCase):
                         self.assertEqual(compare.differences(spec, ref, changed), [key])
                         first = compare.mismatch_details(spec, key, ref[key], item)['first']
                         self.assertEqual(int(first['xor'], 16), 1)
+
+    def test_independent_gradient_scale(self):
+        models = {group: self.block('ffn_block', 'fp32', profile)[1]
+                  for profile, (group, _, _) in p.FFN_SCALES.items()}
+        refs = {k: m.run() for k, m in models.items()}
+        for a, b, factor in [('A', 'O', 64), ('G', 'P', 1 / 64)]:
+            self.assertTrue(self.torch.equal(models[a].dy * factor, models[b].dy))
+            for key in p.SPECS['ffn_block'].forward:
+                self.assertTrue(self.torch.equal(refs[a][key], refs[b][key]), key)
+        for a, b in ['AP', 'GO']:
+            for key in ['d_gate_up', 'd_norm', 'dWgate_up']:
+                self.assertTrue(self.torch.equal(refs[a][key], refs[b][key]), key)
+        self.assertTrue(self.torch.equal(refs['A']['down'] * 64, refs['G']['down']))
+        self.assertTrue(self.torch.equal(refs['A']['dWgate_up'] * 64, refs['O']['dWgate_up']))
 
     def test_control_scale_and_exception_restore(self):
         for profile, sigma in [('sigma3', 3), ('sigma8', 8)]:

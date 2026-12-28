@@ -66,11 +66,12 @@ python3 main.py --model all --suite rotation --round 1 --device "$D"
 
 ### 投影层实验
 
-下面两个用例集独立选择。省略 `--model` 时运行该实验的全部子图，原有三个模型和用例集不变。可用 `--list-cases` 查看每组的子图、维度、精度、数据分布和种子。先使用 `--smoke`，确认正常后去掉该参数做计时测试。自比较和离线横向比较沿用原有入口。
+下面三个用例集独立选择。省略 `--model` 时运行该实验的全部子图，原有三个模型和用例集不变。可用 `--list-cases` 查看每组的子图、维度、精度、数据分布和种子。先使用 `--smoke`，确认正常后去掉该参数做计时测试。自比较和离线横向比较沿用原有入口。
 
 ```bash
 python3 main.py --suite projection --device "$D" --smoke
 python3 main.py --suite transfer --device "$D" --smoke
+python3 main.py --suite ffn_scaling --device "$D" --smoke
 ```
 
 **projection** 默认 16 组、8 分钟。用 16 组正交组合覆盖几何配置、计算精度、数据分布、随机种子四个因素。每个因素有四个水平，任意两列的 16 种组合各出现一次。几何配置将子图和维度绑定，无法由此分离各维度的影响。保留每个子图的前向、中间梯度和权重梯度检查。
@@ -96,6 +97,20 @@ python3 main.py --suite transfer --device "$D" --smoke
 | ffn_block | 2 | FP32 复用 sigma3、sigma8 对照的 Down 权重，按行将 SwiGLU 输出均方根调至约 3、8 |
 
 同一 `profile` 的 `sigma3` 或 `sigma8` 用例可核对摘要中的 `down_weight` 与 `weight.Wdown`。SwiGLU 激活保留非高斯分布。上游 NPU-Burn 从数据池抽取张量，此处只匹配形状、计算精度和分布条件。独立对照命中不能计作模型检出。只需子图时可指定 `--suite transfer --model swiglu_block ffn_block`。实验子图仅支持预设用例集。
+
+**ffn_scaling** 使用 FP32 的 `ffn_block`，固定 4096 / 4096 / 11056 和 seed 2123。每组分别建立参考。冒烟共 15 步，默认单遍有效测量 2 分 30 秒，跳过组不计时。
+
+|组|profile|归一化后 SwiGLU 倍率|Wdown 标准差|上游梯度 dy 倍率|
+|---|---|---:|---:|---:|
+|A|sigma1|1|1|1|
+|D|sigma3|3|3|1|
+|G|sigma8|8|8|1|
+|O|sigma1_dy64|1|1|64|
+|P|sigma8_dy_div64|8|8|1/64|
+
+D、G 复用 transfer 的两组 FFN。A/O 和 G/P 分别保持全部前向检查点相同。预期 A/P 和 G/O 分别在 `d_gate_up`、`d_norm`、`dWgate_up` 产生相同摘要。`dx` 还含残差支路的梯度，不在此约束内。
+
+用 `python3 analyze.py --reference "$REF" --target "$TARGET"` 汇总同环境、同阶段、各执行一遍的两份报告。给两卡设置不同的 `--label`，保留默认摘要。脚本输出 `report.md` 和 `analysis.json`，区分参考分歧、跳过和测量异常。基准卡须自检通过。目标卡自检异常时仅分析组内记录，横向比较保留 INCONCLUSIVE。脚本成功退出只表示报告已生成。
 
 ### 复测指定配置
 

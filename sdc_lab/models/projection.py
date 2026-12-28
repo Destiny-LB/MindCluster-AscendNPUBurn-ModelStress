@@ -4,8 +4,17 @@ from dataclasses import dataclass, replace
 from ._common import Checkpoints, init_npu, rms_norm
 
 PRECISIONS = {'fp32': 'float32', 'hf32': 'float32', 'fp16': 'float16', 'bf16': 'bfloat16'}
-PROFILES = ('normal', 'sparse', 'small', 'wide', 'sigma3', 'sigma8', 'model')
+# Group, common scale of normalized SwiGLU and Wdown, upstream gradient gain.
+FFN_SCALES = {
+    'sigma1': ('A', 1., 1.),
+    'sigma3': ('D', 3., 1.),
+    'sigma8': ('G', 8., 1.),
+    'sigma1_dy64': ('O', 1., 64.),
+    'sigma8_dy_div64': ('P', 8., 1. / 64),
+}
+PROFILES = ('normal', 'sparse', 'small', 'wide', 'model', *FFN_SCALES)
 SUITES = {'projection': ('ffn_block', 'mla_projection'),
+          'ffn_scaling': ('ffn_block',),
           'transfer': ('linear_probe', 'swiglu_block', 'ffn_block')}
 
 
@@ -42,7 +51,7 @@ class Spec:
         if self.name == 'linear_probe':
             if profile not in ('sigma3', 'sigma8', 'normal', 'model') or precision != 'fp32':
                 raise ValueError('Invalid MatMul control')
-        elif profile in ('sigma3', 'sigma8'):
+        elif profile in FFN_SCALES:
             if self.name != 'ffn_block' or precision != 'fp32' or (tokens, hidden, width) != LARGE:
                 raise ValueError('High-amplitude controls require the large FP32 FFN')
         elif self.name == 'mla_projection' and profile == 'model':
@@ -76,7 +85,7 @@ SPECS = {
 class Block:
     def __init__(self, spec, tokens, seed, *, hidden, width, precision, profile):
         self.spec = spec
-        self.match_rms = profile in ('sigma3', 'sigma8')
+        self.match_rms = profile in FFN_SCALES
         self.hf32 = precision == 'hf32'
         self.dtype = dtype = getattr(torch, spec.dtype)
         torch.manual_seed(seed)
@@ -89,7 +98,7 @@ class Block:
             return t.to(dtype)
 
         self.gain = {'small': .125, 'wide': 8.}.get(profile, 1.)
-        sigma = {'sigma3': 3., 'sigma8': 8.}.get(profile)
+        _, sigma, dy_gain = FFN_SCALES.get(profile, (None, None, 1.))
         if spec.name == 'linear_probe':
             sigma = sigma or 1.
             self.weights = ()
@@ -116,6 +125,8 @@ class Block:
             out_dim = hidden
         self.x = sample(tokens, hidden).requires_grad_()
         self.dy = sample(tokens, out_dim)
+        if dy_gain != 1.:
+            self.dy = self.dy * dy_gain
 
     def run(self):
         matmul = tn.npu.matmul

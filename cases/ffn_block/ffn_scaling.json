@@ -1,0 +1,13 @@
+{
+  "model": "ffn_block",
+  "suite": "ffn_scaling",
+  "rounds": [
+    [
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "sigma1"},
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "sigma3"},
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "sigma8"},
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "sigma1_dy64"},
+      {"tokens": 4096, "seed": 2123, "hidden": 4096, "width": 11056, "precision": "fp32", "profile": "sigma8_dy_div64"}
+    ]
+  ]
+}
