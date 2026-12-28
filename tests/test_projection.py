@@ -12,6 +12,24 @@ from sdc_lab.models import projection as p, resolve
 
 
 class DesignTests(unittest.TestCase):
+    def test_mla_coverage(self):
+        rows = [j.describe() for j in runner.parse(['--suite', 'mla_coverage']).plan]
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(len({offline.identity(r) for r in rows}), 12)
+        self.assertEqual({(r['model'], r['tokens'], r['width']) for r in rows}, {('mla_projection', 8192, 576)})
+        self.assertEqual({r['profile'] for r in rows}, set(p.MLA_PROFILES))
+        self.assertEqual({r['seed'] for r in rows}, {2123, 2136})
+        self.assertEqual(len({(r['precision'], r['hidden']) for r in rows}), 9)
+        self.assertEqual([(r['precision'], r['profile'], r['hidden']) for r in rows], [
+            ('fp16', 'unit', 12288), ('fp16', 'sp10raw', 12288), ('bf16', 'unit', 12288),
+            ('hf32', 'unit', 12288), ('hf32', 'sp10raw', 12288), ('hf32', 'unit', 12289),
+            ('fp32', 'normal', 12288), ('fp32', 'normal', 12287), ('fp16', 'positive', 12289),
+            ('bf16', 'tail', 12287), ('fp32', 'inv6', 12289), ('fp32', 'inv-6', 12289)])
+        for change in (dict(profile='small', hidden=12287), dict(profile='model'), dict(hidden=12290),
+                       dict(model='ffn_block', tokens=4096, hidden=4096, width=11056)):
+            with self.assertRaises(ValueError):
+                offline.identity(dict(rows[0], **change))
+
     def test_scaling_plan(self):
         jobs = runner.parse(['--suite', 'ffn_scaling']).plan
         self.assertEqual([j.case.params['profile'] for j in jobs],
@@ -100,6 +118,23 @@ class BlockTests(unittest.TestCase):
                         self.assertEqual(compare.differences(spec, ref, changed), [key])
                         first = compare.mismatch_details(spec, key, ref[key], item)['first']
                         self.assertEqual(int(first['xor'], 16), 1)
+
+    @patch.object(p, 'MLA_HIDDEN', 8)
+    def test_mla_prefix_and_reciprocal_scale(self):
+        def model(profile, hidden):
+            params = dict(hidden=hidden, width=576, precision='fp32', profile=profile)
+            return resolve('mla_projection', params).Model(5, 2136, **params)
+
+        for profile in p.MLA_PROFILES:
+            a, b, c = [model(profile, h) for h in (7, 8, 9)]
+            for lhs, rhs in ((a, b), (b, c)):
+                self.assertTrue(self.torch.equal(lhs.dy, rhs.dy))
+                self.assertTrue(self.torch.equal(lhs.x, rhs.x[:, :-1]))
+                self.assertTrue(self.torch.equal(lhs.weights[0], rhs.weights[0][:-1]))
+        high, low = [model(profile, 9).run() for profile in ('inv6', 'inv-6')]
+        for k in high:
+            self.assertTrue(self.torch.equal(high[k], low[k] * (4096 if k == 'dWkva' else 1)), k)
+        self.assertTrue(self.torch.count_nonzero(low['dWkva']))
 
     def test_independent_gradient_scale(self):
         models = {group: self.block('ffn_block', 'fp32', profile)[1]

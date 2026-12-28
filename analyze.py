@@ -1,4 +1,4 @@
-"""Summarize one FFN scaling pass per card. No torch or NPU needed."""
+"""Summarize a single FFN scaling or MLA coverage pass per card without torch."""
 import argparse
 import datetime
 import json
@@ -10,7 +10,12 @@ from sdc_lab.offline import read, require
 
 
 def summarize(job, events):
-    group, scale, gain = FFN_SCALES[job['profile']]
+    if job['model'] == 'mla_projection':
+        params = dict(group=f"M{job['slot']:02d}", hidden=job['hidden'],
+                      precision=job['precision'], seed=job['seed'])
+    else:
+        group, scale, gain = FFN_SCALES[job['profile']]
+        params = dict(group=group, scale=scale, dy_gain=gain)
     end, = [e for e in events if e['kind'] in ('CASE_DONE', 'CASE_SKIPPED')]
     skip = end['kind'] == 'CASE_SKIPPED'
     arb = next((e for e in events if e['kind'] == 'REFERENCE_ARBITRATION'), None)
@@ -26,7 +31,7 @@ def summarize(job, events):
         keys.update(k for diff in arb['mismatches'].values() for k in diff)
     keys.update(k for e in events if e['kind'] == 'NONFINITE_REFERENCE' for k in e['keys'])
     details = [e for e in events if e['kind'] == 'DETAIL']
-    return dict(group=group, profile=job['profile'], scale=scale, dy_gain=gain, pair=pair,
+    return dict(**params, profile=job['profile'], pair=pair,
                 skipped=skip, steps=steps, errors=errors, rate=errors / steps if steps else None,
                 keys=sorted(keys), signatures=signatures, arbitration=arb, details=details,
                 first_step=next((e['case_step'] for e in events if e['kind'] == 'MISMATCH'), None))
@@ -35,10 +40,12 @@ def summarize(job, events):
 def load_run(path):
     info = read(path / 'summary.json')
     args = info['args']
-    plan = [job.describe() for job in runner.parse(['--suite', 'ffn_scaling']).plan]
-    require(args['suite'] == 'ffn_scaling' and args['duration'] is None and
+    suite = args['suite']
+    require(suite in ('ffn_scaling', 'mla_coverage'), '仅支持 ffn_scaling 和 mla_coverage')
+    plan = [job.describe() for job in runner.parse(['--suite', suite]).plan]
+    require(args['duration'] is None and
             read(path / 'plan.json') == plan and info['planned_cases'] == len(plan),
-            '需要当前 ffn_scaling 单遍计划')
+            f'需要当前 {suite} 单遍计划')
     require(info['status'] in ('PASS', 'MISMATCH', 'UNSTABLE_REFERENCE'), '自检未完成或运行异常')
     buckets = [[] for _ in plan]
     with (path / 'events.jsonl').open(encoding='utf-8-sig') as f:
@@ -61,12 +68,28 @@ def load_run(path):
             info['steps'] == sum(r['steps'] for r in rows), '汇总与事件计数不一致')
     env = {k: info['env'][k] for k in ('arch', 'python', 'device_name', 'torch', 'torch_npu')}
     env.update({k: info.get('digests', {}).get(k) for k in ('models_sha256', 'driver', 'cann')})
-    return dict(path=str(path), run_id=info['run_id'], label=args['label'], status=status,
+    return dict(path=str(path), run_id=info['run_id'], label=args['label'], status=status, suite=suite,
                 smoke=args['smoke'], seconds=args['case_duration'], env=env, rows=rows)
+
+
+def mla_controls(snapshot):
+    rows = {row['slot']: row for entries in snapshot.rows.values() for row in entries}
+    diff = {}
+    # Sparse pairs and width pairs share dy. The reciprocal pair also shares x.
+    for a, b in [(1, 2), (4, 5), (4, 6), (7, 8), (11, 12)]:
+        lhs, rhs = rows[a], rows[b]
+        changed = {'weight.Wkva'} if a == 11 else {'x', 'weight.Wkva'}
+        keys = [k for k, v in lhs['inputs'].items() if (v != rhs['inputs'][k]) != (k in changed)]
+        if a == 11:
+            keys.extend(k for k, v in lhs['outputs'].items() if (v != rhs['outputs'][k]) != (k == 'dWkva'))
+        diff[f'M{a:02d}/M{b:02d}'] = keys
+    return diff
 
 
 def controls(snapshot):
     """Check the experimental design on the known-good card only."""
+    if snapshot.suite == 'mla_coverage':
+        return mla_controls(snapshot)
     rows = {FFN_SCALES[row['profile']][0]: row
             for entries in snapshot.rows.values() for row in entries}
     out = {k: row['outputs'] for k, row in rows.items()}
@@ -90,6 +113,10 @@ def interpret(result):
     if result['comparison']['status'] == 'INPUT_MISMATCH':
         return '输入或权重不一致，先核对测试条件。'
     hits = {r['group'] for r in result['target']['rows'] if r['errors'] or r['pair'] != 'AB'}
+    if result['target']['suite'] == 'mla_coverage':
+        if hits:
+            return '目标自检异常组 ' + '、'.join(sorted(hits)) + '。参考分歧与测量异常分开统计。'
+        return '目标自检未观察到差异。横向结论见上表，单轮结果不能估计故障检出率。'
     if 'G' not in hits:
         return 'G 组自检未复现异常，暂不推断敏感因素。'
     # D is the historical sigma3 control, outside the 2x2 design.
@@ -105,6 +132,7 @@ def interpret(result):
 
 def analyze(reference, target):
     ref, test = load_run(reference), load_run(target)
+    require(ref['suite'] == test['suite'], '两张卡的实验用例集不同')
     require(ref['run_id'] != test['run_id'], '不能把同一份报告作为基准和目标')
     require(not ref['label'] or ref['label'] != test['label'], '请为两张卡指定不同标签')
     require(ref['env'] == test['env'] and all(ref['env'].values()), '运行环境不一致或缺少摘要元数据')
@@ -128,13 +156,19 @@ def measurement(r):
 def markdown(result):
     a, b = result['reference'], result['target']
     mode = '冒烟' if a['smoke'] else f"每组 {a['seconds']} 秒"
-    lines = [f"# FFN 五组对照 · {mode} · FP32 · seed 2123", '',
+    mla = a['suite'] == 'mla_coverage'
+    title = (f"MLA 十二组 · {mode} · 8192 × H × 576" if mla else
+             f"FFN 五组对照 · {mode} · FP32 · seed 2123")
+    columns = "精度 / H|分布 / seed" if mla else "激活与权重|dy 倍率"
+    lines = [f"# {title}", '',
              f"基准 {a['label']} {a['status']}　目标 {b['label']} {b['status']}", '',
-             '|组|激活与权重|dy 倍率|基准异常步/总步|目标参考|目标异常步/总步|首次异常步|异常检查点|',
+             f'|组|{columns}|基准异常步/总步|目标参考|目标异常步/总步|首次异常步|异常检查点|',
              '|---|---:|---:|---|---|---|---:|---|']
     for ref, r in zip(a['rows'], b['rows']):
         pair = {None: '无法建立', 'AB': 'AB', 'AC': '仲裁 AC', 'BC': '仲裁 BC'}[r['pair']]
-        lines.append(f"|{r['group']}|{r['scale']:g}|{r['dy_gain']:g}|{measurement(ref)}|{pair}|"
+        params = (f"{r['precision']} / {r['hidden']}|{r['profile']} / {r['seed']}" if mla else
+                  f"{r['scale']:g}|{r['dy_gain']:g}")
+        lines.append(f"|{r['group']}|{params}|{measurement(ref)}|{pair}|"
                      f"{measurement(r)}|{r['first_step'] or '—'}|{', '.join(r['keys']) or '—'}|")
     diffs = [p + ' ' + ', '.join(v) for p, v in result['control_differences'].items() if v]
     cmp = result['comparison']
@@ -143,7 +177,7 @@ def markdown(result):
                   '', '参考分歧含仲裁恢复和跳过。异常率只统计测量阶段。单轮对照无法定位硬件故障。'])
     for c in cmp.get('cases', []):
         if c['keys']:
-            lines.append(f"\n- 横向差异 {c['profile']}　{c['status']}　{', '.join(c['keys'])}")
+            lines.append(f"\n- 横向差异 第 {c['reference_case']} 组 {c['profile']}　{c['status']}　{', '.join(c['keys'])}")
     for r in b['rows']:
         for e in r['details']:
             phase = '参考 AB' if 'pair' in e else f"测量第 {e['case_step']} 步"
@@ -161,7 +195,8 @@ def main():
     try:
         result = analyze(args.reference, args.target)
         text = markdown(result)
-        folder = args.output / datetime.datetime.now(datetime.timezone.utc).strftime('ffn_%Y%m%dT%H%M%S_%fZ')
+        prefix = result['reference']['suite'].split('_')[0]
+        folder = args.output / datetime.datetime.now(datetime.timezone.utc).strftime(prefix + '_%Y%m%dT%H%M%S_%fZ')
         folder.mkdir(parents=True)
         (folder / 'report.md').write_text(text, encoding='utf-8')
         (folder / 'analysis.json').write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')

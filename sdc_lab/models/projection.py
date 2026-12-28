@@ -13,7 +13,10 @@ FFN_SCALES = {
     'sigma8_dy_div64': ('P', 8., 1. / 64),
 }
 PROFILES = ('normal', 'sparse', 'small', 'wide', 'model', *FFN_SCALES)
+MLA_HIDDEN = 12288
+MLA_PROFILES = ('normal', 'unit', 'sp10raw', 'tail', 'positive', 'inv6', 'inv-6')
 SUITES = {'projection': ('ffn_block', 'mla_projection'),
+          'mla_coverage': ('mla_projection',),
           'ffn_scaling': ('ffn_block',),
           'transfer': ('linear_probe', 'swiglu_block', 'ffn_block')}
 
@@ -41,9 +44,10 @@ class Spec:
 
     @property
     def PARAMETERS(self):
+        profiles = (*MLA_PROFILES, 'sparse', 'small', 'wide') if self.name == 'mla_projection' else PROFILES
         return dict(hidden=(self.shapes[0][1], {s[1] for s in self.shapes}),
                     width=(self.shapes[0][2], {s[2] for s in self.shapes}),
-                    precision=('fp32', tuple(PRECISIONS)), profile=('normal', PROFILES))
+                    precision=('fp32', tuple(PRECISIONS)), profile=('normal', profiles))
 
     def validate(self, tokens, hidden, width, precision, profile):
         if (tokens, hidden, width) not in self.shapes:
@@ -54,8 +58,9 @@ class Spec:
         elif profile in FFN_SCALES:
             if self.name != 'ffn_block' or precision != 'fp32' or (tokens, hidden, width) != LARGE:
                 raise ValueError('High-amplitude controls require the large FP32 FFN')
-        elif self.name == 'mla_projection' and profile == 'model':
-            raise ValueError('Invalid projection profile')
+        elif self.name == 'mla_projection':
+            if profile not in self.PARAMETERS['profile'][1] or (hidden != MLA_HIDDEN and profile not in MLA_PROFILES):
+                raise ValueError('Invalid MLA profile for this hidden size')
 
     def bind(self, params):
         return replace(self, dtype=PRECISIONS[params['precision']])
@@ -77,9 +82,51 @@ SPECS = {
     'swiglu_block': Spec('swiglu_block', (LARGE,), ('gate_up', 'swiglu', 'down'), FFN_BWD, FFN_DW),
     'ffn_block': Spec('ffn_block', (LARGE, (8192, 2048, 4096), (129, 2048, 6145)),
                       ('norm', 'gate_up', 'swiglu', 'down', 'out'), (*FFN_BWD, 'd_norm', 'd_down'), FFN_DW),
-    'mla_projection': Spec('mla_projection', ((8192, 12288, 576),),
+    'mla_projection': Spec('mla_projection', tuple((8192, MLA_HIDDEN + d, 576) for d in (0, -1, 1)),
                            ('norm', 'kv', 'kv_norm', 'rope_input'), ('dx', 'd_norm', 'd_kv'), ('dWkva',)),
 }
+
+
+def _mla_inputs(tokens, hidden, width, dtype, seed, profile):
+    """Keep the center draw and upstream gradient fixed when varying the hidden size."""
+    center = MLA_HIDDEN if hidden in (MLA_HIDDEN - 1, MLA_HIDDEN + 1) else hidden
+    gain = {'sp10raw': .9**.5, 'inv6': 64., 'inv-6': 1./64}.get(profile, 1.)
+
+    def draw(s):
+        torch.manual_seed(s)
+        torch.npu.manual_seed(s)
+
+        def normal(m, n, std=1.):
+            return torch.empty(m, n, device=device, dtype=torch.float32).normal_(0, std)
+
+        w = normal(center, width, center**-.5 if profile == 'normal' else 1.)
+        x = normal(tokens, center).to(dtype)
+        dy = normal(tokens, width).to(dtype)
+        if profile in ('sp10raw', 'tail'):
+            # Independent mask stream, with input mask drawn before the weight mask.
+            torch.npu.manual_seed(60000 + s)
+            x = x.float()
+            if profile == 'sp10raw':
+                x = x.masked_fill(torch.rand_like(x) < .1, 0.)
+                w = w.masked_fill(torch.rand_like(w) < .1, 0.)
+            else:
+                x = x * torch.where(torch.rand_like(x) < .001, 32., 1.)
+                w = w * torch.where(torch.rand_like(w) < .001, 32., 1.)
+                w = w / w.square().mean().sqrt()
+        elif profile == 'positive':
+            x, w = x.abs(), w.abs()
+        elif profile in ('inv6', 'inv-6'):
+            w = w / gain
+        return x.to(dtype), w.to(dtype), dy
+
+    x, w, dy = draw(seed)
+    if hidden < center:
+        x, w = x[:, :hidden].contiguous(), w[:hidden]
+    elif hidden > center:
+        extra_x, extra_w, _ = draw(seed + 100000)
+        x = torch.cat((x, extra_x[:, :1]), 1)
+        w = torch.cat((w, extra_w[:1]), 0)
+    return x.requires_grad_(), (w.requires_grad_(),), dy, gain
 
 
 class Block:
@@ -88,6 +135,9 @@ class Block:
         self.match_rms = profile in FFN_SCALES
         self.hf32 = precision == 'hf32'
         self.dtype = dtype = getattr(torch, spec.dtype)
+        if spec.name == 'mla_projection' and profile in MLA_PROFILES:
+            self.x, self.weights, self.dy, self.gain = _mla_inputs(tokens, hidden, width, dtype, seed, profile)
+            return
         torch.manual_seed(seed)
         torch.npu.manual_seed(seed)
 

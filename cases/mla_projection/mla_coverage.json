@@ -1,0 +1,20 @@
+{
+  "model": "mla_projection",
+  "suite": "mla_coverage",
+  "rounds": [
+    [
+      {"tokens": 8192, "seed": 2123, "hidden": 12288, "width": 576, "precision": "fp16", "profile": "unit"},
+      {"tokens": 8192, "seed": 2123, "hidden": 12288, "width": 576, "precision": "fp16", "profile": "sp10raw"},
+      {"tokens": 8192, "seed": 2123, "hidden": 12288, "width": 576, "precision": "bf16", "profile": "unit"},
+      {"tokens": 8192, "seed": 2123, "hidden": 12288, "width": 576, "precision": "hf32", "profile": "unit"},
+      {"tokens": 8192, "seed": 2123, "hidden": 12288, "width": 576, "precision": "hf32", "profile": "sp10raw"},
+      {"tokens": 8192, "seed": 2123, "hidden": 12289, "width": 576, "precision": "hf32", "profile": "unit"},
+      {"tokens": 8192, "seed": 2136, "hidden": 12288, "width": 576, "precision": "fp32", "profile": "normal"},
+      {"tokens": 8192, "seed": 2136, "hidden": 12287, "width": 576, "precision": "fp32", "profile": "normal"},
+      {"tokens": 8192, "seed": 2136, "hidden": 12289, "width": 576, "precision": "fp16", "profile": "positive"},
+      {"tokens": 8192, "seed": 2136, "hidden": 12287, "width": 576, "precision": "bf16", "profile": "tail"},
+      {"tokens": 8192, "seed": 2136, "hidden": 12289, "width": 576, "precision": "fp32", "profile": "inv6"},
+      {"tokens": 8192, "seed": 2136, "hidden": 12289, "width": 576, "precision": "fp32", "profile": "inv-6"}
+    ]
+  ]
+}
