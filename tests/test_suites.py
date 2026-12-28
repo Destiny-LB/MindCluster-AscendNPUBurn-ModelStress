@@ -255,7 +255,9 @@ class TensorTests(unittest.TestCase):
                 # Third: all measured steps differ, with a new checkpoint after step one.
                 i = next(calls)
                 value = {1: {2: 1, 3: 2}, 2: {2: 1}, 3: {4: 1, 5: 1, 6: 1}}.get(case, {}).get(i, 0)
-                result = {k: torch.zeros(4, dtype=torch.bfloat16) for k in spec.KEYS}
+                fp32 = getattr(spec, 'FP32', ())
+                result = {k: torch.zeros(4, dtype=torch.float32 if k in fp32 else torch.bfloat16)
+                          for k in spec.KEYS}
                 result[spec.DW[0]][-1] = value
                 if case == 3 and i >= 5:
                     result[spec.DW[1]][0] = 1
@@ -303,6 +305,72 @@ class TensorTests(unittest.TestCase):
                 torch.testing.assert_close(x[..., :n], y[..., :n])
             torch.testing.assert_close(b[:, :n], down[:, :n])
 
+    def test_norm1_gradient_precision_and_residual(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        from sdc_lab.models._common import Checkpoints, rms_norm
+        x = torch.tensor([[1., 2., -3., 4.]], dtype=torch.bfloat16, requires_grad=True)
+        dy = torch.tensor([[1., 2., 3., 4.]], dtype=x.dtype)
+        a = x.detach().float().requires_grad_()
+        grad, = torch.autograd.grad(rms_norm(a, x.dtype), a, dy)
+        keys = ['dx', 'd_norm1', 'd_norm1_input_fp32', 'd_norm1_input']
+        capture = Checkpoints([], keys)
+        out = x + capture.norm1(x, x.dtype)
+        values = capture.finish(torch, out, dy, x, (), [])
+        rounded = grad.bfloat16()
+        self.assertFalse(torch.equal(grad, rounded.float()))
+        for key, expected in zip(keys, [dy + rounded, dy, grad, rounded]):
+            self.assertEqual(values[key].dtype, expected.dtype)
+            self.assertTrue(torch.equal(values[key], expected), key)
+
+    def test_norm2_branch_excludes_residual(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        from sdc_lab.models._common import Checkpoints, rms_norm
+        h = torch.tensor([[1., 2., -3., 4.]], dtype=torch.bfloat16, requires_grad=True)
+        dy = torch.tensor([[1., 2., 3., 4.]], dtype=h.dtype)
+        branch, = torch.autograd.grad(rms_norm(h, h.dtype), h, dy)
+        capture = Checkpoints([], ['dx', 'd_norm2', 'd_norm2_input'])
+        out = h + capture.norm2(h, h.dtype)
+        values = capture.finish(torch, out, dy, h, (), [])
+        self.assertTrue(torch.equal(values['d_norm2_input'], branch))
+        self.assertTrue(torch.equal(values['d_norm2'], dy))
+        self.assertTrue(torch.equal(values['dx'], branch + dy))
+
+    def test_mixed_precision_details(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        from sdc_lab.compare import differences, mismatch_details, nonfinite_keys
+        class Spec:
+            KEYS = ['router', 'router_scores']
+            FP32 = ('router_scores',)
+            DW = ()
+        ref = dict(router=torch.ones(2, 3, dtype=torch.bfloat16),
+                   router_scores=torch.ones(2, 3, dtype=torch.float32))
+        for key, raw, expected in [('router', torch.int16, '3f80'),
+                                   ('router_scores', torch.int32, '3f800000')]:
+            got = {k: v.clone() for k, v in ref.items()}
+            got[key].view(raw)[1, 2] += 1
+            self.assertEqual(differences(Spec, ref, got), [key])
+            info = mismatch_details(Spec, key, ref[key], got[key])
+            self.assertEqual(info['count'], 1)
+            self.assertEqual(info['dtype'], str(ref[key].dtype))
+            first = info['first']
+            self.assertEqual(first['index'], [1, 2])
+            self.assertEqual(first['expected_hex'], expected)
+            self.assertEqual(first['actual_hex'], expected[:-1] + '1')
+            self.assertEqual(first['xor'], '1'.zfill(len(expected)))
+        got['router_scores'][0, 0] = float('nan')
+        self.assertEqual(nonfinite_keys(Spec.KEYS, got), ['router_scores'])
+        with self.assertRaisesRegex(RuntimeError, 'router_scores'):
+            differences(Spec, ref, dict(ref, router_scores=ref['router_scores'].bfloat16()))
+
     def test_packed_gradient_row_boundaries(self):
         try:
             import torch
@@ -322,6 +390,7 @@ class TensorTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv('SUITE_TEST_DEVICE'), 'Set SUITE_TEST_DEVICE for NPU verification')
     def test_configured_models(self):
+        import torch
         from sdc_lab.compare import differences, nonfinite_keys
         for spec in MODELS.values():
             spec.setup(int(os.environ['SUITE_TEST_DEVICE']))
@@ -336,6 +405,13 @@ class TensorTests(unittest.TestCase):
             with self.subTest(**job.describe()):
                 model = spec.Model(case.tokens, case.seed, **case.params)
                 ref = model.run()
+                fp32 = ref['d_norm1_input_fp32']
+                bf16 = ref['d_norm1_input']
+                self.assertEqual(fp32.dtype, torch.float32)
+                self.assertEqual(bf16.dtype, torch.bfloat16)
+                self.assertEqual(fp32.shape, model.x.shape)
+                self.assertTrue(torch.equal(fp32.bfloat16(), bf16))
+                del fp32, bf16
                 if job.model == DENSE:
                     self.assertEqual(tuple(ref['dWgate_up'].shape), (2048, 2*case.params['ffn_width']))
                 else:

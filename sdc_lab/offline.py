@@ -82,6 +82,10 @@ class Snapshot:
                 spec = MODELS[job['model']]
                 check_tensors(row['inputs'], [*spec.INPUTS, *('weight.' + k[1:] for k in spec.DW)])
                 check_tensors(row['outputs'], spec.KEYS)
+                fp32 = getattr(spec, 'FP32', ())
+                for key, tensor in row['outputs'].items():
+                    dtype = 'torch.float32' if key in fp32 else 'torch.bfloat16'
+                    require(tensor['dtype'] == dtype, 'Unexpected checkpoint dtype: ' + key)
                 self.rows[identity(job)].append(row)
         require(len(seen) == n, 'Incomplete digest file')
         self.counts = Counter({key: len(rows) for key, rows in self.rows.items()})

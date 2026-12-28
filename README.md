@@ -36,9 +36,13 @@ python3 main.py --model all --suite coverage --device "$D"
 
 | 模型 | 主要计算路径 | 前向检查点 | 中间梯度 | 权重梯度 |
 |---|---|---:|---:|---:|
-| [simplified_dense](sdc_lab/models/simplified_dense.py) | 多头注意力、全连接 SwiGLU、普通矩阵乘 | 9 | 9 | 4 |
-| [simplified_qwen3](sdc_lab/models/simplified_qwen3.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 8 | 8 | 5 |
-| [simplified_ds3](sdc_lab/models/simplified_ds3.py) | 多头潜在注意力（MLA）、分组路由、共享专家和路由专家 | 15 | 14 | 10 |
+| [simplified_dense](sdc_lab/models/simplified_dense.py) | 多头注意力、全连接 SwiGLU、普通矩阵乘 | 10 | 12 | 4 |
+| [simplified_qwen3](sdc_lab/models/simplified_qwen3.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 10 | 11 | 5 |
+| [simplified_ds3](sdc_lab/models/simplified_ds3.py) | 多头潜在注意力（MLA）、分组路由、共享专家和路由专家 | 16 | 17 | 10 |
+
+三个模型都检查第一处 RMSNorm 反向传播的两个位置。先采集转换前的 FP32 输入梯度 `d_norm1_input_fp32`，再采集转换后、残差相加前的 BF16 分支梯度 `d_norm1_input`。前者能发现转换时被舍入掩盖的差异，后者能发现转换后出现且在残差相加时消失的差异。原有 `d_norm1` 记录归一化输出的梯度，`dx` 记录合并后的输入梯度。第二处 RMSNorm 的 `d_norm2_input` 也在残差相加前采集。
+
+Dense 和 Qwen3 另检查旋转后的 `Q_rope`，DS3 的 `Q` 已包含旋转分量。两个 MoE 模型在专家筛选前检查全部 FP32 `router_scores`，Qwen3 取 Softmax 输出，DS3 取加偏置前的 Sigmoid 输出。其余检查点使用 BF16。
 
 `--model` 可选一个或多个模型，省略时默认使用 `simplified_qwen3`。指定 `all` 时，程序在同一张卡上交替执行各模型的用例。
 
@@ -102,7 +106,7 @@ python3 main.py --model simplified_qwen3 --device "$D" \
 
 - **完成情况**可对照 `plan.json` 和 `summary.json` 中的计划组数 `planned_cases`、完成组数 `cases`、跳过组数 `skipped_cases`。跳过的用例没有测量结果。
 - **异常率**按 `errors / steps` 计算。`errors` 是测量异常步数，同一步命中多个检查点只计一次。`total_errors` 还包含建立参考时的异常次数 `reference_errors`。
-- **异常位置**可查 `DETAIL` 中的检查点、首个差异坐标、BF16 值和异或值。`CASE_DONE` 给出该组的异常步数、最长连续异常步数及检查点组合。每组只记录首次测量异常的 `MISMATCH` 事件，不能用事件条数代替异常步数。
+- **异常位置**可查 `DETAIL` 中的检查点、首个差异坐标、数据类型、期望值、实际值和异或值（BF16 为 4 位十六进制，FP32 为 8 位）。`CASE_DONE` 给出该组的异常步数、最长连续异常步数及检查点组合。每组只记录首次测量异常的 `MISMATCH` 事件，不能用事件条数代替异常步数。
 
 ## 离线横向比较
 
@@ -116,6 +120,7 @@ python3 main.py --compare --reference "${REF:?}" --target "${TARGET:?}" --output
 
 - 双方必须独立完成自比较并得到 `PASS`，至少跑完一遍完整计划。默认保存每组输入、权重和参考检查点的 SHA-256 摘要。使用 `--no-digest` 或仅执行 `--check-env` 的报告无法比较。
 - 设备型号、架构、Python、PyTorch、torch_npu、CANN、驱动版本和模型源码必须一致。用例集、模型、轮次、全部参数和各配置执行次数也必须一致。允许执行顺序、设备编号、时长和步数不同。
+- 容器内需能读取宿主机驱动的 `version.info`。默认目录为 `/usr/local/Ascend/driver`，也可通过 `ASCEND_DRIVER_HOME` 指定。缺失时横向比较会返回 `INCONCLUSIVE`。检查点变更后请用同一份模型代码重新采集两侧报告。
 - 每组先比较输入和权重，只有一致时才比较参考输出。摘要可定位到具体张量，无法还原差异元素的坐标。
 
 比较结果单独写入 `results/compare_<UTC时间>/summary.json`。查看 `targets` 中每张目标卡的状态及 `cases` 中的差异键 `keys`。

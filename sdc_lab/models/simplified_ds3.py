@@ -14,12 +14,13 @@ ROUTE_SCALE = 2.5
 PARAMETERS = {'experts': (EXPERTS, (64, 128, 256)), 'topk': (TOP_K, (2, 4, 8)),
               'expert_width': (WIDTH, range(WIDTH - 2, WIDTH + 3))}
 
-FWD = ('q_latent kv_latent Q K V proj router ids prob gmm1 swiglu expert '
+FWD = ('q_latent kv_latent Q K V proj router router_scores ids prob gmm1 swiglu expert '
        'combine shared out').split()
-BWD = ('dx d_norm1 d_q_latent d_kv_latent d_Q d_K d_V d_norm2 d_router '
-       'd_prob d_gmm1 d_swiglu d_expert d_shared_gate').split()
+BWD = ('dx d_norm1 d_norm1_input_fp32 d_norm1_input d_q_latent d_kv_latent d_Q d_K d_V '
+       'd_norm2 d_norm2_input d_router d_prob d_gmm1 d_swiglu d_expert d_shared_gate').split()
 DW = 'dWqa dWqb dWkva dWkvb dWo dWr dW1 dW2 dWs1 dWs2'.split()
 INPUTS = ('x', 'dy', 'cos', 'sin', 'mask', 'bias')
+FP32 = ('router_scores', 'd_norm1_input_fp32')
 KEYS = FWD + BWD + DW
 
 
@@ -29,9 +30,11 @@ def setup(index):
     return env
 
 
-def route(logits, bias, topk=TOP_K):
+def route(logits, bias, topk=TOP_K, *, capture=None):
     """Select groups by top-two sum. Bias changes eligibility, never mixture weights."""
     scores = logits.float().sigmoid()
+    if capture is not None:
+        capture('router_scores', scores)
     grouped = (scores.detach() + bias).reshape(-1, GROUPS, logits.shape[-1] // GROUPS)
     quality = grouped.topk(2, dim=-1).values.sum(-1)
     chosen = quality.topk(ACTIVE_GROUPS, dim=-1).indices
@@ -101,7 +104,7 @@ class Model:
 
     def experts(self, u, capture):
         wr, w1, w2, ws1, ws2 = self.weights[5:]
-        p, ids = route(capture('router', u @ wr), self.bias, self.topk)
+        p, ids = route(capture('router', u @ wr), self.bias, self.topk, capture=capture)
         # All ids 0..255 are exactly representable in BF16. Keep integer ids for dispatch.
         capture('ids', ids.to(bf))
         p = capture('prob', p)
@@ -119,7 +122,7 @@ class Model:
     def run(self):
         capture = Checkpoints(FWD, BWD)
 
-        h = self.x + self.attention(capture('norm1', rms_norm(self.x, bf)), capture)
-        y = self.experts(capture('norm2', rms_norm(h, bf)), capture)
+        h = self.x + self.attention(capture.norm1(self.x, bf), capture)
+        y = self.experts(capture.norm2(h, bf), capture)
         out = capture('out', h + y)
         return capture.finish(torch, out, self.dy, self.x, self.weights, DW)

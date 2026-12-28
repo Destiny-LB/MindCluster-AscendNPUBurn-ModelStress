@@ -33,7 +33,7 @@ docker cp cases "$C:$WORK/cases"
 python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --output "${RESULTS:-./results}"
 ```
 
-- 新的自比较默认保存 digests.jsonl，四线程异步采集全量输入和参考输出。取回报告时保持 summary.json、plan.json、digests.jsonl 和 events.jsonl 在原目录。核对 digests.cases、digests.collection_s 和 digests.wait_s。仅当用户明确要求关闭摘要时传 --no-digest。
+- 新的自比较默认保存 digests.jsonl，四线程异步采集全量输入和参考输出。取回报告时保持 summary.json、plan.json、digests.jsonl 和 events.jsonl 在原目录。采集前确认容器内能读取宿主机的驱动版本文件（默认 /usr/local/Ascend/driver/version.info，也可通过 ASCEND_DRIVER_HOME 指定目录）。核对 digests.cases、digests.collection_s 和 digests.wait_s。仅当用户明确要求关闭摘要时传 --no-digest。
 - 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
 
@@ -60,7 +60,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 "${probe[@]}" "${selection[@]}" --smoke
 ```
 
-核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，逐模型核对 by_model。全模型 baseline、coverage 和完整 rotation 分别为 24、88、171 组。轮换每轮 57 组（Dense 13、Qwen3 22、DS3 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。检查点数 Dense 22、DS3 39、Qwen3 21。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
+核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，逐模型核对 by_model。全模型 baseline、coverage 和完整 rotation 分别为 24、88、171 组。轮换每轮 57 组（Dense 13、Qwen3 22、DS3 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。检查点数 Dense 26、DS3 43、Qwen3 26。三模型的 `d_norm1_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，其余为 BF16。检查 `d_norm1_input_fp32` 和 `d_norm1_input` 时，注意二者分别记录第一处 RMSNorm 反向在精度转换前后的分支梯度。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
 
 用户要求按用例库正式压测一遍时，冒烟通过后运行下列命令。`coverage` 默认每组 30 秒，全部 88 组有效测量 44 分钟（Dense 16 组，Qwen3 和 DS3 各 36 组）。`rotation` 默认每组 30 秒，全模型单轮有效测量 28 分 30 秒，完整三轮 85 分 30 秒。`baseline` 默认每组 30 秒，全部 24 组有效测量 12 分钟。只有用户另行指定单组时长时才追加 `--case-duration`。不要自动附加总时长。若明确指定总时长，追加 `--duration`，所有模型共享预算，可能截断最后一组或重复执行计划。核对实际完成的用例，不能将截短的测量描述为完整覆盖。
 
@@ -89,7 +89,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 
 - 代码提交、模型名、目标卡及物理到逻辑映射、容器、运行环境、阶段状态。
 - 实际有效时长、完成组数、跳过组数 skipped_cases、参考异常组次 reference_errors、测量步数 steps、测量异常迭代数 errors、异常总数 total_errors（参考异常组次加测量异常迭代数）。区分冒烟与正式压测。
-- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、FFN 宽度或专家数、TopK 与路由专家宽度（expert_width）、Seed、Step、检查点、BF16 原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
+- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、FFN 宽度或专家数、TopK 与路由专家宽度（expert_width）、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
 - 逐组读取 CASE_DONE 的 case_errors、case_error_rate、max_error_streak、checkpoint_errors 和 error_signatures。不要按 MISMATCH 日志条数计算异常步数，也不要把各检查点的次数相加作为异常步数。未完成时可用最近的 PROGRESS 报告阶段统计，注明采集时点。
 - 根据 error_signatures 中每组 keys 对应的 count 统计共现。DS3 重点分开统计 `d_swiglu`、`d_gmm1`、`dW1` 的共现及各自独立出现次数，另列共享专家和 MLA 路径。按每个 CASE_DONE 的 case_errors 与 case_steps 计算异常比例。只用测量异常计算异常率，未测用例不计算。相同种子在两个模型上不代表同一组权重和输入。
 - 结果在宿主机的绝对路径。如受阻，附关键报错与仍缺的信息。

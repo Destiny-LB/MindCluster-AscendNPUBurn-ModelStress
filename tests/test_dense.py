@@ -11,8 +11,8 @@ class DenseTests(unittest.TestCase):
         self.assertIs(MODELS['simplified_dense'], dense)
         self.assertEqual(dense.HEADS * dense.D, dense.H)
         self.assertEqual(dense.REQUIRED, ('npu_fusion_attention',))
-        self.assertEqual([len(dense.FWD), len(dense.BWD), len(dense.DW)], [9, 9, 4])
-        self.assertEqual(len(set(dense.KEYS)), 22)
+        self.assertEqual([len(dense.FWD), len(dense.BWD), len(dense.DW)], [10, 12, 4])
+        self.assertEqual(len(set(dense.KEYS)), 26)
         self.assertEqual(len(expand(dense)), 8)
         for lengths, seeds in [([], [1]), ([128], []), ([17], [1]), ([512], [-1])]:
             with self.assertRaises(ValueError):

@@ -1,15 +1,17 @@
 """Dense BF16 decoder. Full multi-head attention and an ungrouped SwiGLU FFN."""
-from ._common import Checkpoints, init_npu, rms_norm
+from ._common import Checkpoints, init_npu
 
 LENGTHS = (128, 512, 2048, 4096)
 EXTRA_LENGTHS = (127, 129, 511, 513, 2047, 2049)
 SMOKE_LENGTH = 512
 H, HEADS, D, WIDTH = 2048, 16, 128, 6144
 PARAMETERS = {'ffn_width': (WIDTH, range(6142, 6147))}
-FWD = 'Q K V attention proj gate_up swiglu down out'.split()
-BWD = 'dx d_norm1 d_Q d_K d_V d_attention d_norm2 d_gate_up d_swiglu'.split()
+FWD = 'Q Q_rope K V attention proj gate_up swiglu down out'.split()
+BWD = ('dx d_norm1 d_norm1_input_fp32 d_norm1_input d_Q d_K d_V d_attention '
+       'd_norm2 d_norm2_input d_gate_up d_swiglu').split()
 DW = 'dWqkv dWo dWgate_up dWdown'.split()
 INPUTS = ('x', 'dy', 'cos', 'sin', 'mask')
+FP32 = ('d_norm1_input_fp32',)
 KEYS = FWD + BWD + DW
 REQUIRED = ('npu_fusion_attention',)
 
@@ -45,15 +47,16 @@ class Model:
     def run(self):
         capture = Checkpoints(FWD, BWD)
         wqkv, wo, gate_up, down = self.weights
-        qkv = capture('norm1', rms_norm(self.x, bf)) @ wqkv
+        qkv = capture.norm1(self.x, bf) @ wqkv
         q, k, v = [capture(name, part).reshape(1, self.tokens, HEADS, D).transpose(1, 2).contiguous()
                    for name, part in zip(('Q', 'K', 'V'), qkv.chunk(3, -1))]
-        ctx = tn.npu_fusion_attention(self.rope(q), self.rope(k), v, HEADS, 'BNSD',
+        q = capture('Q_rope', self.rope(q))
+        ctx = tn.npu_fusion_attention(q, self.rope(k), v, HEADS, 'BNSD',
                                       atten_mask=self.mask, scale=D ** -.5,
                                       keep_prob=1., next_tockens=0)[0]
         attn = capture('attention', ctx.transpose(1, 2).reshape(self.tokens, H))
         h = self.x + capture('proj', attn @ wo)
-        u = capture('norm2', rms_norm(h, bf))
+        u = capture.norm2(h, bf)
         gate, up = capture('gate_up', u @ gate_up).chunk(2, -1)
         z = capture('swiglu', torch.nn.functional.silu(gate) * up)
         out = capture('out', h + capture('down', z @ down))

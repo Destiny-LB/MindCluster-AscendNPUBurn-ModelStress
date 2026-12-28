@@ -16,9 +16,12 @@ def init_npu(index, required):
     return torch, tn, 'npu:%d' % index, torch.bfloat16, env
 
 
+def _rms_norm_fp32(a):
+    return a * (a.square().mean(dim=-1, keepdim=True) + 1e-6).rsqrt()
+
+
 def rms_norm(t, dtype):
-    a = t.float()
-    return (a * (a.square().mean(dim=-1, keepdim=True) + 1e-6).rsqrt()).to(dtype)
+    return _rms_norm_fp32(t.float()).to(dtype)
 
 
 class Checkpoints:
@@ -38,6 +41,19 @@ class Checkpoints:
                 self.values[key] = grad.detach()
             tensor.register_hook(save)
         return tensor
+
+    def norm1(self, x, dtype):
+        # Isolate the branch from the residual. Backward visits the FP32
+        # input before the cast returns its gradient to the BF16 view.
+        branch = self('norm1_input', x.view_as(x))
+        a = self('norm1_input_fp32', branch.float())
+        return self('norm1', _rms_norm_fp32(a).to(dtype))
+
+    def norm2(self, h, dtype):
+        # A view gives this branch its own gradient hook. A hook on h would
+        # also include the residual gradient added by the other consumer.
+        branch = self('norm2_input', h.view_as(h))
+        return self('norm2', rms_norm(branch, dtype))
 
     def finish(self, torch, out, dy, x, weights, dw_names):
         if len(weights) != len(dw_names):

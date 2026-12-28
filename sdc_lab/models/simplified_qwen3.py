@@ -4,10 +4,12 @@ from ._moe import init_moe, resize_experts
 
 LENGTHS = (128, 512, 2048, 4096)
 SMOKE_LENGTH = 512
-FWD = 'Q K proj router gmm1 expert combine out'.split()
-BWD = 'dx d_norm1 d_Q d_K d_V d_norm2 d_router d_gmm1'.split()
+FWD = 'Q Q_rope K proj router router_scores gmm1 expert combine out'.split()
+BWD = ('dx d_norm1 d_norm1_input_fp32 d_norm1_input d_Q d_K d_V '
+       'd_norm2 d_norm2_input d_router d_gmm1').split()
 DW = 'dWqkv dWo dWr dW1 dW2'.split()
 INPUTS = ('x', 'dy', 'cos', 'sin', 'mask')
+FP32 = ('router_scores', 'd_norm1_input_fp32')
 KEYS = FWD + BWD + DW
 H, E, D, I = 2048, 128, 128, 768
 TOP_K = 8
@@ -59,16 +61,17 @@ class Model:
         wqkv, wo, wr, w1, w2 = self.weights
         capture = Checkpoints(FWD, BWD)
 
-        qkv = capture('norm1', norm(self.x)) @ wqkv
+        qkv = capture.norm1(self.x, bf) @ wqkv
         q, k, v = [capture(name, z).reshape(1, t, -1, D).transpose(1, 2).contiguous()
                    for name, z in zip(('Q', 'K', 'V'), qkv.split([4096, 512, 512], -1))]
-        q, k = self.rope(norm(q)), self.rope(norm(k))
+        q, k = capture('Q_rope', self.rope(norm(q))), self.rope(norm(k))
         attn = tn.npu_fusion_attention(q, k, v, 32, 'BNSD', atten_mask=self.mask,
                                        scale=D ** -.5, keep_prob=1., next_tockens=0)[0]
         h = self.x + capture('proj', attn.transpose(1, 2).reshape(t, 4096) @ wo)
-        u = capture('norm2', norm(h))
+        u = capture.norm2(h, bf)
         logits = capture('router', u @ wr)
-        p, ids = logits.float().softmax(-1).topk(self.topk)
+        scores = capture('router_scores', logits.float().softmax(-1))
+        p, ids = scores.topk(self.topk)
         p = (p / p.sum(-1, keepdim=True)).to(bf)
         z, idx = tn.npu_moe_token_permute(u, ids.int())
         ordered = ids.flatten().sort().values.int()

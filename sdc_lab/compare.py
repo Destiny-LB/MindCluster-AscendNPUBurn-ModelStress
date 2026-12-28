@@ -11,12 +11,14 @@ def differences(model, gold, values):
     import torch
     if gold.keys() != set(model.KEYS) or values.keys() != gold.keys():
         raise RuntimeError('Unexpected checkpoint set')
+    fp32 = getattr(model, 'FP32', ())
     diffs = []
     for key in model.KEYS:
         a, b = gold[key], values[key]
-        if a.shape != b.shape or a.dtype != torch.bfloat16 or b.dtype != torch.bfloat16:
+        dtype = torch.float32 if key in fp32 else torch.bfloat16
+        if a.shape != b.shape or a.dtype != dtype or b.dtype != dtype:
             raise RuntimeError('Unexpected shape/dtype at ' + key)
-        if key in model.DW:
+        if key in model.DW and dtype == torch.bfloat16:
             # Odd Dense widths can end midway through a four-BF16 pack.
             # Keep original tensors intact for reporting logical coordinates.
             if a.size(-1) % 4:
@@ -31,13 +33,16 @@ def differences(model, gold, values):
 def mismatch_details(model, key, ref, got):
     import torch
     a, b = ref.reshape(-1), got.reshape(-1)
+    raw_type, width = (torch.int32, 8) if ref.dtype == torch.float32 else (torch.int16, 4)
+    bitmask = (1 << (8 * ref.element_size())) - 1
+    packed = key in model.DW and ref.dtype == torch.bfloat16
     first = None
     count = 0
     bad = 0
     # Only transfer bounded chunks after a mismatch. Never dump entire weights.
     for i in range(0, a.numel(), 2**22):
         x, y = a[i:i+2**22].cpu(), b[i:i+2**22].cpu()
-        mask = (x.view(torch.int16) != y.view(torch.int16)) if key in model.DW else (x != y)
+        mask = (x.view(torch.int16) != y.view(torch.int16)) if packed else (x != y)
         n = int(mask.sum())
         count += n
         bad += int((~y.isfinite()).sum())
@@ -48,8 +53,9 @@ def mismatch_details(model, key, ref, got):
             for size in reversed(ref.shape):
                 offset, r = divmod(offset, size)
                 index.insert(0, r)
-            g = int(x.view(torch.int16)[j]) & 65535
-            v = int(y.view(torch.int16)[j]) & 65535
+            g = int(x.view(raw_type)[j]) & bitmask
+            v = int(y.view(raw_type)[j]) & bitmask
             first = dict(index=index, expected=str(x[j].item()), actual=str(y[j].item()),
-                         expected_hex='%04x' % g, actual_hex='%04x' % v, xor='%04x' % (g ^ v))
-    return dict(key=key, count=count, nonfinite=bad, first=first)
+                         expected_hex=f'{g:0{width}x}', actual_hex=f'{v:0{width}x}',
+                         xor=f'{g ^ v:0{width}x}')
+    return dict(key=key, dtype=str(ref.dtype), count=count, nonfinite=bad, first=first)

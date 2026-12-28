@@ -52,7 +52,8 @@ class OfflineTests(unittest.TestCase):
                 inputs = {k: tensor() for k in spec.INPUTS}
                 inputs.update({'weight.' + k[1:]: tensor() for k in spec.DW})
                 row = dict(job, run_id=uid, case=i+1, cycle=1+i//len(plan), pair='AB', inputs=inputs,
-                           outputs={k: tensor() for k in spec.KEYS})
+                           outputs={k: dict(tensor(), dtype='torch.float32') if k in spec.FP32 else tensor()
+                                    for k in spec.KEYS})
                 print(json.dumps(row), file=fp)
         return path
 
@@ -61,6 +62,35 @@ class OfflineTests(unittest.TestCase):
         rows = list(map(json.loads, f.read_text().splitlines()))
         change(rows)
         f.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+
+    def test_norm1_digest_and_precision(self):
+        target = self.report('other')
+        for key in ('d_norm1_input_fp32', 'd_norm1_input'):
+            with self.subTest(key=key):
+                def change(rows):
+                    rows[0]['outputs'][key]['sha256'] = 'b' * 64
+                self.edit(target, change)
+                result = offline.evaluate(self.ref, [target])
+                self.assertEqual(result['status'], 'MISMATCH')
+                self.assertEqual(result['targets'][0]['cases'][0]['keys'], [key])
+                self.edit(target, lambda rows: rows[0]['outputs'][key].update(sha256='a' * 64))
+        self.edit(target, lambda rows: rows[0]['outputs'].update(d_norm1_input_fp32=tensor()))
+        result = offline.evaluate(self.ref, [target])
+        self.assertEqual(result['status'], 'INCONCLUSIVE')
+        self.assertIn('d_norm1_input_fp32', result['targets'][0]['error'])
+
+    def test_router_score_digest_and_precision(self):
+        target = self.report('other')
+        def change(rows):
+            rows[0]['outputs']['router_scores']['sha256'] = 'b' * 64
+        self.edit(target, change)
+        result = offline.evaluate(self.ref, [target])
+        self.assertEqual(result['status'], 'MISMATCH')
+        self.assertEqual(result['targets'][0]['cases'][0]['keys'], ['router_scores'])
+        self.edit(target, lambda rows: rows[0]['outputs'].update(router_scores=tensor()))
+        result = offline.evaluate(self.ref, [target])
+        self.assertEqual(result['status'], 'INCONCLUSIVE')
+        self.assertIn('router_scores', result['targets'][0]['error'])
 
     def test_order_and_steps_are_irrelevant(self):
         target = self.report('other', seeds=(2, 1), rounds=(2, 1))
@@ -151,7 +181,7 @@ class WriterTests(unittest.TestCase):
             else:
                 self.assertEqual((code, summary['digests']['cases']), (0, 1))
                 row = offline.read(folder / 'digests.jsonl')
-                self.assertEqual((len(row['inputs']), len(row['outputs'])), (9, 22))
+                self.assertEqual((len(row['inputs']), len(row['outputs'])), (9, 26))
                 self.assertEqual(row['run_id'], summary['run_id'])
 
     def test_collection_default(self):
