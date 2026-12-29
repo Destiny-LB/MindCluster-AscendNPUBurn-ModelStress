@@ -17,7 +17,7 @@ WIDTHS = (1, 16, 32, 64)
 
 class Pathway:
     """An independent step exposes the same stages and checkpoints in A/B/C."""
-    def __init__(self, model, profile, seed, device, tn=None, *, full_cpu=False):
+    def __init__(self, model, profile, seed, device, tn=None, *, full_cpu=False, shape=None):
         self.model = model
         self.device = device
         self.tn = tn
@@ -26,6 +26,8 @@ class Pathway:
         t, h, d = (8, 32, 8) if small else (512, 1024, 128)
         if model == 'MLA' and not small:
             t, h = mla_bridge.T, mla_bridge.H
+        if shape is not None:
+            t, h, d = shape
         self.h, self.d = h, d
         self.dtype = torch.float16
         self.data = {}
@@ -38,7 +40,14 @@ class Pathway:
         first = 1. if self.stress else h**-.5
         if model == 'MLA' and device != 'cpu':
             # Identical inputs to experiment 9, including the model weight rescaling.
-            x, w = mla_numeric.operands('model_unit_w' if self.stress else 'model', seed, device)
+            if shape is None:
+                x, w = mla_numeric.operands('model_unit_w' if self.stress else 'model', seed, device)
+            else:
+                params = dict(hidden=h, width=576, precision='fp16', profile='normal')
+                block = mla_bridge.FULL.Model(t, seed, **params)
+                x, w = self.norm(block.x.detach()), block.weights[0].detach()
+                if self.stress:
+                    w = (w.float() * h**.5).to(self.dtype)
             self.data.update(x=x, w=w)
         else:
             draw('x', t, h)
