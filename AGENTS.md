@@ -1,6 +1,6 @@
 # MindCluster-AscendNPUBurn-ModelStress 代跑任务单
 
-[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。可从任一仓库获取代码。复现实验时核对提交哈希，代码变更提交到 GitHub。独立压测入口为 `main.py`。实验四单独调用上游 MatMul 子用例。保留目标机已有的项目和运行环境。
+[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。可从任一仓库获取代码。复现实验时核对提交哈希，仅把需要故障卡验证的实验及其配套对照、分析工具提交到 GitHub 的 `experiment` 分支。仅在 CPU 或正常卡上开展的独立实验保留在本地。独立压测入口为 `main.py`。实验四单独调用上游 MatMul 子用例。保留目标机已有的项目和运行环境。
 
 你是目标机上的执行 Agent。用户要在已有的昇腾 PyTorch 容器内，用指定的 Ascend 910B2C 故障卡运行单卡模型级自比较。请直接执行用户委托的阶段，保存证据，给出简短中文结论。不要只复述本文。用户指定的卡、容器、时长和停止条件优先。
 
@@ -38,9 +38,41 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 - 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
 
-## experiment 当前任务 · 实验九 MLA 连续投影与校验
+## experiment 当前任务 · 实验十一 跨模型前向调度迁移
 
-用户委托当前实验或实验九时，在 `experiment` 分支执行。先按上文核对设备和环境。正常机可独立运行、分析，无需另一张卡。仅在用户指定原故障机双卡复测时使用物理卡 15 为基准、6 为目标，两卡同一提交、同一环境。不要替换设备或停止其他任务。实验无需 NPU-Burn 和 profiler。不要对故障机执行软件模拟测试。
+用 `experiment` 分支。NPU 仅跑真实计算和一致性校验，按上文核实容器、逻辑卡、物理卡和空闲状态。原故障机仅在用户指定时测物理卡 15（ref）和 6（target）。每卡单独保存。不得在 NPU 上执行软件扰动。
+
+在项目根目录设置 PY、OUT 和 ROLE（ref 或 target），另设置 P 为物理卡号、D 为容器逻辑号。用 Bash 执行，默认 NPU 每组 2112 步，确保各调度整窗。首次可在单独目录先测 64 步。不启动 profiler 或 NPU-Burn。
+
+```bash
+set -eu
+mkdir -p "${OUT:?}"
+opts=()
+case "${ROLE:?}" in
+  ref|target)
+    opts+=(--device "${D:?}" --label "physical-${P:?}"); steps=${STEPS:-2112}
+    if [ "$ROLE" = target ]; then opts+=(--continue-on-mismatch); fi ;;
+  *) exit 1 ;;
+esac
+for tag in f1 r2 r1 f2; do
+  args=()
+  case "$tag" in r*) args+=(--reverse);; esac
+  case "$tag" in *1) seed=2123;; *2) seed=2136;; esac
+  rc=0
+  "${PY:-python3}" -B -u -m sdc_lab.transfer --steps "$steps" --output "$OUT/$tag" \
+    --seed "$seed" "${args[@]}" "${opts[@]}" > "$OUT/$tag.log" 2>&1 || rc=$?
+  echo "$rc" > "$OUT/$tag.exit"
+  tail -n 5 "$OUT/$tag.log"
+  if [ "$rc" != 0 ] && ! { [ "$ROLE" = target ] && [ "$rc" = 2 ]; }; then exit "$rc"; fi
+done
+"${PY:-python3}" -B -m sdc_lab.transfer_analysis "$OUT"
+```
+
+每轮 5 类路径 × 2 套输入 × 13 组。A 逐步同步、B 连续完整前向、C 按算子分阶段，三者等工作量、同检查点。D 为共享权重的逐层依赖窗口，MLA 多一次转置回投，独立建立参考，单列成本。保留四份 transfer.json、日志、退出码、report.md 和 summary.csv。正常卡出现异常或任何参考失败即停止，目标卡只允许完整测量的 MISMATCH 继续。分析脚本检查同卡同种子正反序，未做跨卡判定。优先看实际首报时间、固定时间内命中轮数、异常步数及峰值内存。
+
+## 实验九 MLA 连续投影与校验
+
+用户委托实验九时，在 `experiment` 分支执行。先按上文核对设备和环境。正常机可独立运行、分析，无需另一张卡。仅在用户指定原故障机双卡复测时使用物理卡 15 为基准、6 为目标，两卡同一提交、同一环境。不要替换设备或停止其他任务。实验无需 NPU-Burn 和 profiler。不要对故障机执行软件模拟测试。
 
 1. 在已按上文部署的容器项目根目录，设置 P 为实际物理卡号，D 为容器逻辑号，PY 为解释器，ROLE 为 normal、ref 或 target。每卡用独立的输出目录。在 Bash 中执行下列函数。每阶段核实四套输入各 16 组均完整，参考失败组保留跳过记录。正常卡或基准卡异常时停止。目标卡完整自检异常可继续其余受托阶段。函数返回非零时保留日志并停止。
 
