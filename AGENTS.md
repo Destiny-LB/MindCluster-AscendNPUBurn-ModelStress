@@ -38,9 +38,48 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 - 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
 
-## experiment 当前任务 · 实验四 MatMul 到 MLA 六组对照
+## experiment 当前任务 · 实验六 MLA 连续投影与校验
 
-用户委托当前实验或实验四时执行本节。使用 `experiment` 分支的同一提交，仅在用户指定的故障机上以物理 15 为基准、6 为目标。核对实际型号，保留原始 device_name。按前文确认卡空闲、逻辑映射、驱动版本和容器。两个进程应使用同一环境。不要在两张卡之间传输张量。
+用户委托当前实验或实验六时执行本节。使用 `experiment` 分支同一提交，仅在用户指定的故障机上以物理卡 15 为基准、6 为目标，记录真实机型。若旧工作区有改动，用新的独立 worktree 保留原现场。按上文核实两张卡的空闲状态、物理到逻辑映射、驱动、CANN 和容器。复用实验四可运行 NPU-Burn 26.2.0 的 Python 解释器。A 必须直接调用原生 MatmulOp，不修改比较规则。不要在故障机进行故障注入。
+
+1. 在容器内项目根目录，为每卡分别设置 P 为物理卡号、D 为逻辑卡号、PY 为解释器。两卡分别用同一阶段参数启动独立进程。RESULTS 指向可保留报告的路径。若包不能自动定位，BURN_ROOT 指向已有的 ascend_npu_burn 包目录。
+
+```bash
+mkdir -p "${RESULTS:=./results}"
+OUT=$(mktemp -d "$RESULTS/continuity-${P:?}.XXXXXXXX")
+probe=("${PY:-python3}" -B -u -m sdc_lab.mla_continuity --device "${D:?}" --label "physical-$P")
+if [[ -n "${BURN_ROOT:-}" ]]; then probe+=(--burn-root "$BURN_ROOT"); fi
+continuity() {
+    local tag=$1 rc=0
+    shift
+    "${probe[@]}" --output "$OUT/$tag" "$@" > "$OUT/$tag.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$OUT/$tag.exit"
+    tail -n 5 "$OUT/$tag.log"
+    printf 'physical=%s report=%s exit=%s\n' "$P" "$OUT/$tag/continuity.json" "$rc"
+    if [[ $P == 6 && ( $rc == 2 || $rc == 3 ) ]]; then
+        "${PY:-python3}" -B -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if len(r["rows"])==9 and r["status"]=={"2":"MISMATCH","3":"UNSTABLE_REFERENCE"}[sys.argv[2]] else 1)' "$OUT/$tag/continuity.json" "$rc"
+    else
+        return "$rc"
+    fi
+}
+continuity smoke --steps 36 --seed 2123
+```
+
+2. 每阶段核对两卡报告和退出码。基准卡自检异常、进程中断、报告不完整或环境错误时停止并保留现场。目标卡自检 2 或 3 且已写完九组记录时，保留异常并继续用户委托的后续阶段。用户指定的停止条件优先。只要求冒烟时不跑正式测量。完整任务依次执行下列三行，每行完成后先核对该轮双卡结果。
+
+```bash
+continuity formal --steps 2100 --seed 2123
+continuity reverse --steps 2100 --seed 2136 --reverse
+continuity timing --steps 96 --seed 2123 --profile
+```
+
+3. 同阶段配对。REF、TARGET 分别是本轮两卡直接含 continuity.json 的目录。执行 `python3 analyze.py --continuity --reference "$REF" --target "$TARGET" --output "$RESULTS"`，展示 report.md 表格，保留 analysis.json、各卡 continuity.json、日志、退出码和独立采集记录。分析退出 0 只代表生成成功。目标自检异常时横向为 INCONCLUSIVE，仍须汇报组内异常。若 timing_error 非空，注明间隙不可用，不用主机平均周期替代。
+
+4. 每轮报告 A–I 参考仲裁和跳过、测量异常步数及分母、首错步、异常键、地址数、平均周期。H 校准单列。先查 A/B 能否复现，再查 B/I 输出轮换、I/C 调度、D/H 周期、D/E 检查点和 F/G 批末间隙。若实际地址数或周期不匹配，标注限制。A 恒在首位，反序轮也更换了种子。性能采集独立汇报，不并入正式异常率。实验六 E 对应实验四 C。单独 A 命中不能算模型检出。
+
+## experiment 实验四 MatMul 到 MLA 六组对照
+
+用户委托实验四时执行本节。使用 `experiment` 分支的同一提交，仅在用户指定的故障机上以物理 15 为基准、6 为目标。核对实际型号，保留原始 device_name。按前文确认卡空闲、逻辑映射、驱动版本和容器。两个进程应使用同一环境。不要在两张卡之间传输张量。
 
 1. 使用已有可运行 NPU-Burn 26.2.0 MatMul 的容器。确保 PY 指向对应 Python，能读取驱动版本。优先自动定位已安装的 `ascend_npu_burn`，也可给命令追加 `--burn-root` 指向含 benchmarks、common 的可信安装目录。若导入失败，检查 CANN 环境和安装位置。禁止用手写 MatMul 代替 A 组。
 2. 每张卡在项目根目录执行下列 Bash。D 为核实后的逻辑号，P 为对应物理号。每次使用新的 OUT，保留退出码及每个目录的 bridge.json。

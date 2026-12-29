@@ -1,4 +1,4 @@
-"""Paired FP16 MatMul / MLA experiment. Only this module needs NPU-Burn."""
+"""Paired FP16 MatMul / MLA experiment and common native MatMul helpers."""
 import argparse
 from collections import Counter
 from copy import copy
@@ -208,8 +208,8 @@ def run(args, report):
     return 'PASS'
 
 
-def save(args, report):
-    path = args.output / 'bridge.json'
+def save(args, report, filename='bridge.json'):
+    path = args.output / filename
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(report, indent=2, allow_nan=False), encoding='utf-8')
     tmp.replace(path)
@@ -218,8 +218,8 @@ def save(args, report):
         print(report['status'], row['group'], row['pair'], row['errors'], '/', row['steps'], flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def experiment_cli(execute, description, filename, *, profiling=False):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--device', type=int, required=True)
     parser.add_argument('--label', required=True)
     parser.add_argument('--output', type=Path, required=True)
@@ -227,21 +227,29 @@ def main():
     parser.add_argument('--seed', type=int, default=2123)
     parser.add_argument('--steps', type=int, default=3)
     parser.add_argument('--reverse', action='store_true')
+    if profiling:
+        parser.add_argument('--profile', action='store_true', help='Separate 96-step device timing run')
     args = parser.parse_args()
     if args.steps <= 0:
         parser.error('steps must be positive')
+    if profiling and args.profile and args.steps != 96:
+        parser.error('--profile requires --steps 96')
     args.output.mkdir(parents=True)
     report = dict(start=now(), status='RUNNING', device=args.device, label=args.label,
                   seed=args.seed, steps=args.steps, reverse=args.reverse)
     try:
-        report['status'] = run(args, report)
+        report['status'] = execute(args, report)
     except Exception as exc:
         report.update(status='RUNTIME_ERROR', error=str(exc))
         raise
     finally:
         report['end'] = now()
-        save(args, report)
+        save(args, report, filename)
     return {'PASS': 0, 'MISMATCH': 2, 'UNSTABLE_REFERENCE': 3}[report['status']]
+
+
+def main():
+    return experiment_cli(run, __doc__, 'bridge.json')
 
 
 if __name__ == '__main__':

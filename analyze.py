@@ -212,15 +212,106 @@ def bridge_run(path):
     return report
 
 
-def analyze_bridge(reference, target):
-    ref, test = bridge_run(reference), bridge_run(target)
+def check_counts(r, steps, keys, native=False):
+    count = r['errors']
+    require(r['steps'] == steps and 0 <= count <= steps and r['seconds'] > 0, '测量计数或时间不符')
+    require(set(r['keys']) <= set(keys) and all(0 < v <= count for v in r['keys'].values())
+            and sum(r['keys'].values()) >= count, '异常键计数不符')
+    if native:
+        require(1 <= r['first_step'] <= steps if count else r['first_step'] is None, '原生首错步不符')
+    else:
+        hits = r['hit_steps']
+        require(len(hits) == count and hits == sorted(set(hits)) and
+                all(1 <= i <= steps for i in hits) and
+                r['first_step'] == next(iter(hits), None), '首错步或异常位置不符')
+
+
+def continuity_run(path):
+    from sdc_lab import mla_continuity as lab
+    report = read(path / lab.FILE)
+    rows = report['rows']
+    require(report['case'] == lab.bridge.CASE and report['steps'] > 0 and
+            (not report['profile'] or report['steps'] == 96) and
+            ''.join(r['group'] for r in rows) == lab.order(report['reverse']), '实验六计划不符')
+    a = rows[0]
+    require(report['native']['direct'] and report['native']['files'] and report['models']
+            and report['code'] and type(report['profile']) is bool, '缺少实验代码或上游标识')
+    offline.check_tensors({k: {name: v for name, v in a[k].items() if name != 'stride'}
+                           for k in ('left', 'right')}, ('left', 'right'))
+    diffs = []
+    for r in rows:
+        g = r['group']
+        require(all(r[k] == a[k] for k in ('left', 'right')), '组间操作数不符')
+        require(r['pair'] == 'native' if g == 'A' else r['pair'] in ('AB', 'AC', 'BC', None),
+                '参考状态不符')
+        if g != 'A':
+            arb = [e['pair'] for e in r['events'] if e['kind'] == 'REFERENCE_ARBITRATION']
+            require(arb == ([] if r['pair'] == 'AB' else [r['pair']]), '仲裁记录不一致')
+        if not r['pair']:
+            require(r['steps'] == r['errors'] == 0 and not r['hit_steps'] and not r['keys']
+                    and r['first_step'] is None and 'reference' not in r, '跳过组存在测量结果')
+            continue
+        check_counts(r, report['steps'], lab.bridge.FWD if g == 'E' else ['kv'], g == 'A')
+        require(1 <= r['slots'] <= r['steps'] and
+                sum(r['reuse'].values()) + r['slots'] == r['steps'], '输出地址复用计数不符')
+        keys = lab.bridge.FWD if g in 'DE' else ['kv']
+        offline.check_tensors({k: {name: v for name, v in t.items() if name != 'stride'}
+                               for k, t in r['reference'].items()}, keys)
+        if r['reference']['kv'] != a['reference']['kv']:
+            diffs.append(g)
+        if g == 'H':
+            samples = report['calibration']['samples']
+            require(len(samples) == 4, '缺少 H 校准记录')
+            for sample, n in zip(samples, (96, 96, 96, 128)):
+                check_counts(sample, n, ['kv'])
+    if report['profile'] and 'timing_error' not in report:
+        require(set(report['timing']) == {r['group'] for r in rows if r['steps']}, '时间线不完整')
+    require(report['kv_differences_vs_A'] == diffs and lab.status(report) == report['status'],
+            '参考差异或自检状态不一致')
+    return report
+
+
+def schedule_lines(report):
+    rows = {r['group']: r for r in report['rows']}
+    lines = ['', f"### {report['label']} · 调度记录", '',
+             '|组|异常步率|每步 ms|输出地址数|投影间隙 μs|批末间隙 μs|投影时间占比|',
+             '|---|---:|---:|---:|---:|---:|---:|']
+    for g, r in sorted(rows.items()):
+        if not r['steps']:
+            lines.append(f'|{g}|跳过|—|—|—|—|—|')
+            continue
+        t = report.get('timing', {}).get(g)
+        gap = f"{t['gap_us']:.2f}" if t else '—'
+        end = f"{t['boundary_us']:.2f}" if t and 'boundary_us' in t else '—'
+        duty = f"{t['duty']:.3%}" if t else '—'
+        lines.append(f"|{g}|{r['errors']/r['steps']:.2%}|{1000*r['seconds']/r['steps']:.3f}|"
+                     f"{r['slots']}|{gap}|{end}|{duty}|")
+    lines.append('')
+    if 'timing_error' in report:
+        lines.append(f"时间线不可用　{report['timing_error']}")
+    if 'calibration' in report:
+        hits = sum(s['errors'] for s in report['calibration']['samples'])
+        lines.append(f'H 校准异常 {hits}/416，单独统计。')
+    if rows['D']['steps'] and rows['H']['steps']:
+        lines.append(f"H 相对 D 的平均周期偏差 {rows['H']['seconds']/rows['D']['seconds']-1:+.2%}。")
+    return lines
+
+
+def analyze_bridge(reference, target, *, continuity=False):
+    reader = continuity_run if continuity else bridge_run
+    ref, test = reader(reference), reader(target)
     require(ref['status'] == 'PASS' and ref['label'] and test['label'] and ref['label'] != test['label']
             and reference.resolve() != target.resolve(), '需要不同卡的报告且基准必须通过')
     require(all(ref[k] == test[k] for k in ('models', 'case', 'seed', 'steps', 'reverse', 'native')),
             '两卡代码或实验条件不一致')
+    if continuity:
+        require(ref['profile'] == test['profile'] and ref['code'] == test['code'], '采集模式或实验代码不一致')
     for k in ('device_name', 'torch', 'torch_npu', 'driver', 'cann'):
         require(ref['env'][k] and ref['env'][k] == test['env'][k], '缺少或不匹配的环境信息 ' + k)
-    lines = [f"# MLA 六组对照 · FP16 · seed {ref['seed']} · 每组 {ref['steps']} 步", '',
+    title = '九组调度对照' if continuity else '六组对照'
+    if continuity and ref['profile']:
+        title += ' · 性能采集，单独统计'
+    lines = [f"# MLA {title} · FP16 · seed {ref['seed']} · 每组 {ref['steps']} 步", '',
              f"基准 {ref['label']} {ref['status']}　目标 {test['label']} {test['status']}", '',
              '|组|基准异常/步|目标参考|目标异常/步|首次异常步|测量异常键及次数|参考分歧键|',
              '|---|---|---|---|---|---|---|']
@@ -242,10 +333,17 @@ def analyze_bridge(reference, target):
                      f"{b['first_step'] or '—'}|{keys or '—'}|{', '.join(sorted(refs)) or '—'}|")
     status = ('INCONCLUSIVE' if test['status'] != 'PASS' else 'INPUT_MISMATCH' if inputs else
               'MISMATCH' if outputs else 'PASS')
+    span = 'B–I' if continuity else 'B–D'
+    groups = 'B–I' if continuity else 'B–F'
     lines.extend(['', f"横向比较　{status}。目标自检异常时只核对输入并保留组内证据。",
                   f"跨卡输入或操作数差异　{inputs or '无'}",
-                  f"目标 B–D 与 A 的 kv 参考差异组　{test['kv_differences_vs_A'] or '无可见差异'}",
-                  "A 使用上游单份参考，B–F 使用独立参考仲裁。跳过组无测量结论。"])
+                  f"目标 {span} 与 A 的 kv 参考差异组　{test['kv_differences_vs_A'] or '无可见差异'}",
+                  f"A 使用上游单份参考，{groups} 使用独立参考仲裁。跳过组无测量结论。"])
+    if continuity:
+        lines.extend(schedule_lines(ref) + schedule_lines(test))
+        lines.extend(['', 'A 计时包含准备与参考建立。地址数只表示输出虚拟地址复用。',
+                      'B/I 观察输出轮换，I/C 观察异步校验，D/H 对照后处理与等待。'
+                      '先核实地址数、实际周期和 A/B 是否复现，再解释组间差异。'])
     if outputs:
         lines.append(f"跨卡参考差异　{outputs}")
     if not test['rows'][0]['errors']:
@@ -255,15 +353,17 @@ def analyze_bridge(reference, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bridge', action='store_true', help='Read paired MLA bridge.json reports')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--bridge', action='store_true', help='Read paired MLA bridge.json reports')
+    mode.add_argument('--continuity', action='store_true', help='Read paired MLA continuity.json reports')
     parser.add_argument('--reference', required=True, type=Path)
     parser.add_argument('--target', required=True, type=Path)
     parser.add_argument('--output', default=Path('results'), type=Path)
     args = parser.parse_args()
     try:
-        if args.bridge:
-            result, text = analyze_bridge(args.reference, args.target)
-            prefix = 'bridge'
+        if args.bridge or args.continuity:
+            result, text = analyze_bridge(args.reference, args.target, continuity=args.continuity)
+            prefix = 'continuity' if args.continuity else 'bridge'
         else:
             result = analyze(args.reference, args.target)
             text = markdown(result)
