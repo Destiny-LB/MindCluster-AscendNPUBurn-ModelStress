@@ -38,9 +38,49 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 - 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
 
-## experiment 当前任务 · 实验六 MLA 连续投影与校验
+## experiment 当前任务 · 实验七 MLA 前向调度
 
-用户委托当前实验或实验六时执行本节。使用 `experiment` 分支同一提交，仅在用户指定的故障机上以物理卡 15 为基准、6 为目标，记录真实机型。若旧工作区有改动，用新的独立 worktree 保留原现场。按上文核实两张卡的空闲状态、物理到逻辑映射、驱动、CANN 和容器。复用实验四可运行 NPU-Burn 26.2.0 的 Python 解释器。A 必须直接调用原生 MatmulOp，不修改比较规则。不要在故障机进行故障注入。
+用户委托当前实验或实验七时，使用 GitHub 的 `experiment` 分支，两卡同一提交。若已有工作区有改动，用独立 worktree 保留原现场。沿用上文设备和容器检查，仅在用户指定的故障机上使用物理卡 15 为基准、6 为目标。以实际型号为准。不得更换卡、停止其他服务或注入故障。无需加载 NPU-Burn。
+
+1. 按上文部署 main.py、analyze.py、sdc_lab/ 和 cases/。每卡分别在项目根目录启动独立进程。先设置物理号 P、确认后的容器逻辑号 D、解释器 PY。RESULTS 为可保留报告的父目录。默认跑全套，不能只统计已知敏感配置。
+
+```bash
+mkdir -p "${RESULTS:=./results}"
+OUT=$(mktemp -d "$RESULTS/schedule-${P:?}.XXXXXXXX")
+schedule() {
+    local tag=$1 rc=0
+    shift
+    "${PY:-python3}" -B -u -m sdc_lab.mla_schedule --device "${D:?}" --label "physical-$P" \
+        --output "$OUT/$tag" "$@" > "$OUT/$tag.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$OUT/$tag.exit"
+    tail -n 5 "$OUT/$tag.log"
+    printf 'physical=%s report=%s exit=%s\n' "$P" "$OUT/$tag/schedule.json" "$rc"
+    if [[ $P == 6 && ( $rc == 2 || $rc == 3 ) ]]; then
+        "${PY:-python3}" -B -c 'import sys; from pathlib import Path; from sdc_lab.schedule_analysis import read, validate; r=read(Path(sys.argv[1])); validate(r); sys.exit(0 if r["case"]=="all" and r["status"]=={"2":"MISMATCH","3":"UNSTABLE_REFERENCE"}[sys.argv[2]] else 1)' "$OUT/$tag/schedule.json" "$rc"
+    else
+        return "$rc"
+    fi
+}
+schedule smoke --steps 36
+```
+
+2. 每阶段确认两卡均写完 24 组记录。若基准自检异常、环境错误、程序中断或报告不完整，保留原始输出并停止。目标卡自检异常（退出 2 或 3 且完整写出报告）保留证据，继续其余受托阶段。用户指定的停止条件优先。只委托冒烟时到此为止。完整任务依次执行下列命令，每轮核对双卡后再开始下一轮。
+
+```bash
+schedule f1 --steps 2100 --seed 2123
+schedule r2 --steps 2100 --seed 2136 --reverse
+schedule r1 --steps 2100 --seed 2123 --reverse
+schedule f2 --steps 2100 --seed 2136
+schedule timing --steps 96 --profile
+```
+
+3. 取回两个 OUT 完整目录，保留原始日志、退出码、schedule.json 和采集结果。REF、TARGET 分别指向两卡的 OUT 目录，使用同一提交分析。每轮用 `python3 analyze.py --schedule --reference "$REF/$tag" --target "$TARGET/$tag" --output "$RESULTS"`。四轮正式测量齐全后运行 `python3 analyze.py --schedule-matrix --reference "$REF" --target "$TARGET" --output "$RESULTS"`。
+
+4. 返回四轮汇总 report.md 和独立采集表格。保留 analysis.json。明确报告跨卡输入差异、组间参考差异、仲裁与跳过，以及目标卡自检异常时横向 INCONCLUSIVE。分开列出 control、model、bf16、edge 四套配置的异常步数与分母、命中轮、首错步和异常键。不要把参考失败当成测量命中。A 仅作独立投影对照。B–F 同样校验四个前向检查点。重点对比 B/C、D/E、E/F，以及相对 B 新增和漏掉的命中轮。附原始设备型号、逻辑映射、地址数、投影间隙和批末间隙，时间线不可用时注明原因。冒烟、采集与正式测量分开统计。不凭单卡推断普遍检出率。
+
+## experiment 实验六 · MLA 连续投影与校验
+
+用户委托实验六时执行本节。使用 `experiment` 分支同一提交，仅在用户指定的故障机上以物理卡 15 为基准、6 为目标，记录真实机型。若旧工作区有改动，用新的独立 worktree 保留原现场。按上文核实两张卡的空闲状态、物理到逻辑映射、驱动、CANN 和容器。复用实验四可运行 NPU-Burn 26.2.0 的 Python 解释器。A 必须直接调用原生 MatmulOp，不修改比较规则。不要在故障机进行故障注入。
 
 1. 在容器内项目根目录，为每卡分别设置 P 为物理卡号、D 为逻辑卡号、PY 为解释器。两卡分别用同一阶段参数启动独立进程。RESULTS 指向可保留报告的路径。若包不能自动定位，BURN_ROOT 指向已有的 ascend_npu_burn 包目录。
 

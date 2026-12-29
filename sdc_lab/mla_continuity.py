@@ -191,7 +191,7 @@ def collect(args, report, op):
     if bridge.tensor(op.x) != a['left'] or bridge.tensor(op.w) != a['right']:
         raise ValueError('Native operands changed during measurement')
 
-def timing(rows, kernels, expected):
+def timing(rows, kernels, expected, batches=BATCH):
     """Locate measured intervals by counting the actual calls, including arbitration."""
     mats = sorted((k for k in kernels if 'matmul' in k['Type'].lower()),
                   key=lambda k: Decimal(k['Start Time(us)']))
@@ -210,8 +210,8 @@ def timing(rows, kernels, expected):
             raise ValueError('Invalid MatMul intervals')
         group = row['group']
         item = dict(gap_us=float(median(gaps)), duty=float(1 - sum(gaps) / sum(periods)))
-        if group in BATCH:
-            item['boundary_us'] = float(median(gaps[BATCH[group]-1::BATCH[group]]))
+        if group in batches:
+            item['boundary_us'] = float(median(gaps[batches[group]-1::batches[group]]))
         result[group] = item
     return result
 

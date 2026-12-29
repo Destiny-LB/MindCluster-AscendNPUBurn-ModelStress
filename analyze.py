@@ -356,12 +356,18 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--bridge', action='store_true', help='Read paired MLA bridge.json reports')
     mode.add_argument('--continuity', action='store_true', help='Read paired MLA continuity.json reports')
+    mode.add_argument('--schedule', action='store_true', help='Read one pair of MLA schedule.json reports')
+    mode.add_argument('--schedule-matrix', action='store_true', help='Read four matched f1/r2/r1/f2 pairs')
     parser.add_argument('--reference', required=True, type=Path)
     parser.add_argument('--target', required=True, type=Path)
     parser.add_argument('--output', default=Path('results'), type=Path)
     args = parser.parse_args()
     try:
-        if args.bridge or args.continuity:
+        if args.schedule or args.schedule_matrix:
+            from sdc_lab import schedule_analysis
+            result, text = schedule_analysis.analyze(args.reference, args.target, args.schedule_matrix)
+            prefix = 'schedule_matrix' if args.schedule_matrix else 'schedule'
+        elif args.bridge or args.continuity:
             result, text = analyze_bridge(args.reference, args.target, continuity=args.continuity)
             prefix = 'continuity' if args.continuity else 'bridge'
         else:
