@@ -9,6 +9,7 @@ from pathlib import Path
 import time
 
 from . import compare, digests, execution, mla_bridge as bridge, mla_continuity as continuity
+from . import mla_numeric
 from .models._common import rms_norm
 from .models.projection import Spec
 from .report import now
@@ -28,7 +29,10 @@ ASYNC = {'A': 10, 'C': 10, 'F': 2}
 
 def plan(case, reverse):
     cases = tuple(CASES) if case == 'all' else (case,)
-    jobs = [(c, g) for c in cases for g in 'ABCDEF']
+    if case == 'numeric':
+        cases = tuple(mla_numeric.CASES)
+    groups = mla_numeric.GROUPS if case == 'numeric' else 'ABCDEF'
+    jobs = [(c, g) for c in cases for g in groups]
     return jobs[::-1] if reverse else jobs
 
 
@@ -173,12 +177,18 @@ def status(report):
 
 def collect(args, report):
     import torch
+    numeric = args.case == 'numeric'
+    draw = mla_numeric.operands if numeric else operands
+    if numeric:
+        report['stats'] = {}
     stream = torch.npu.Stream(device=args.device)
     cursor = 0
     for case, group in plan(args.case, args.reverse):
         if case not in report['inputs']:
-            x, w = operands(case, args.seed, 'npu:%d' % args.device)
+            x, w = draw(case, args.seed, 'npu:%d' % args.device)
             report['inputs'][case] = [bridge.tensor(x), bridge.tensor(w)]
+            if numeric:
+                report['stats'][case] = [mla_numeric.stats(x), mla_numeric.stats(w)]
         model = Forward(x, w, group)
         model.run()
         log = bridge.Evidence()
@@ -187,6 +197,8 @@ def collect(args, report):
                    steps=0, errors=0, first_step=None, keys={}, hits={})
         if ref is not None:
             row['reference'] = {k: bridge.tensor(t) for k, t in ref.items()}
+            if numeric:
+                row['kv_stats'] = mla_numeric.stats(ref['kv'])
             row['offset'] = cursor + model.calls
             row.update(measure(group, model, ref, args.steps, stream))
             if any(bridge.tensor(t) != row['reference'][k] for k, t in ref.items()):
@@ -212,11 +224,16 @@ def save(args, report):
 def run(args, report):
     env = bridge.FULL.setup(args.device)
     source = hashlib.sha256()
-    for file in (__file__, bridge.__file__, continuity.__file__, compare.__file__, execution.__file__):
+    files = [__file__, bridge.__file__, continuity.__file__, compare.__file__, execution.__file__]
+    configs = CASES
+    if args.case == 'numeric':
+        files.append(mla_numeric.__file__)
+        configs = mla_numeric.CASES
+    for file in files:
         source.update(Path(file).read_text(encoding='utf-8').encode())
     report.update(env=dict(**env, **digests.runtime_versions()), code=source.hexdigest(),
                   models=digests.model_signature(), inputs={}, rows=[], disagreements={},
-                  configs={c: CASES[c] for c, _ in plan(args.case, args.reverse)})
+                  configs={c: configs[c] for c, _ in plan(args.case, args.reverse)})
     path = args.output / 'profile'
     tracing = nullcontext()
     if args.profile:
@@ -250,12 +267,15 @@ def main():
     parser.add_argument('--device', required=True, type=int)
     parser.add_argument('--label', required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--case', choices=['all', *CASES], default='all')
+    parser.add_argument('--case', choices=['all', *CASES, 'numeric'], default='all',
+                        help='numeric runs experiment 8, all runs the original experiment 7')
     parser.add_argument('--seed', type=int, default=2123)
     parser.add_argument('--reverse', action='store_true')
     parser.add_argument('--steps', type=int, default=36)
     parser.add_argument('--profile', action='store_true')
     args = parser.parse_args()
+    if args.case == 'numeric' and args.profile:
+        parser.error('Experiment 8 uses unprofiled measurements only')
     if args.steps <= 0 or (args.profile and args.steps != 96):
         parser.error('Positive steps required, use --steps 96 with --profile')
     args.output.mkdir(parents=True)

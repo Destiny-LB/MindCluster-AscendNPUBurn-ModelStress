@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from sdc_lab import mla_schedule as lab, schedule_analysis as analysis
+from sdc_lab import mla_numeric as numeric
 
 
 def digest(width, height=8192, value='0'):
@@ -22,6 +23,83 @@ def make_report(label='target', seed=2123, reverse=False):
                 configs={'control': list(lab.CASES['control'])}, models='m', code='test',
                 env={k: k for k in analysis.ENV}, inputs={'control': [digest(12288), digest(576, 12288)]},
                 rows=rows, steps=36, disagreements={'control': {}}, profile=False)
+
+
+def numeric_report(label, seed=2123, reverse=False):
+    r = make_report(label, seed, reverse)
+    r.update(case='numeric', configs={}, inputs={}, disagreements={}, rows=[], stats={}, steps=2100)
+    stats = dict(rms=1., peak=2., zeros=0.)
+    for c, g in lab.plan('numeric', reverse):
+        r['configs'][c] = list(numeric.CASES[c])
+        dtype = 'torch.' + numeric.CASES[c][0]
+        r['inputs'][c] = [dict(t, dtype=dtype) for t in [digest(12288), digest(576, 12288)]]
+        r['stats'][c] = [stats.copy(), stats.copy()]
+        r['disagreements'][c] = {}
+        keys = ('kv',) if g == 'A' else lab.KEYS
+        ref = {k: dict(digest({'kv_norm': 512, 'rope_input': 64}.get(k, 576)), dtype=dtype) for k in keys}
+        r['rows'].append(dict(case=c, group=g, pair='AB', reference=ref, steps=2100, errors=0, hits={},
+                              first_step=None, keys={}, events=[], seconds=1., slots=1, reuse={'1': 2099},
+                              kv_stats=stats.copy()))
+    return r
+
+
+class NumericTests(unittest.TestCase):
+    def test_matrix_separates_groups_and_partial_batch(self):
+        forward = lab.plan('numeric', False)
+        self.assertEqual(len(forward), 48)
+        self.assertEqual(lab.plan('numeric', True), forward[::-1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for tag, (seed, reverse) in analysis.ROUNDS.items():
+                for side in ('ref', 'target'):
+                    r = numeric_report(side, seed, reverse)
+                    if side == 'target':
+                        for row in r['rows']:
+                            if (row['case'], row['group']) in [('control', 'A'), ('norm', 'F')]:
+                                row.update(hits={'16': ['kv', 'out'], '2100': ['kv']} if row['group'] == 'F'
+                                           else {'16': ['kv'], '2100': ['kv']},
+                                           keys={'kv': 2, 'out': 1} if row['group'] == 'F' else {'kv': 2},
+                                           first_step=16, errors=2)
+                                r['status'] = 'MISMATCH'
+                    d = root / side / tag
+                    d.mkdir(parents=True)
+                    (d/lab.FILE).write_text(json.dumps(r), encoding='utf-8')
+            result, text = analysis.analyze(root/'ref', root/'target', True)
+            self.assertIn('INCONCLUSIVE', text)
+            self.assertIn('仅 F', text)
+            a, f = result['summary'][2:4]
+            self.assertEqual((a['lost'], a['gained'], f['lost'], f['gained']), (4, 0, 0, 4))
+            self.assertEqual(f['positions'][3], dict(position=4, errors=4, steps=528))
+            self.assertEqual(f['positions'][15], dict(position=16, errors=4, steps=524))
+            self.assertEqual(sum(p['steps'] for p in f['positions']), 8400)
+            self.assertEqual(sum(p['errors'] for p in f['positions']), 8)
+            self.assertEqual(f['out_steps'], 4)
+            self.assertIn('|norm|4/4|4/4|4/4|16/16/16/16|4|4|', text)
+
+    def test_invalid_numeric_reports(self):
+        for change in (lambda r: r.update(profile=True), lambda r: r['stats'].pop('control'),
+                       lambda r: r['rows'][0]['kv_stats'].update(peak=float('inf')),
+                       lambda r: r['inputs']['cast_fp32'][0].update(dtype='torch.float16'),
+                       lambda r: r['rows'].pop()):
+            r = numeric_report('target')
+            change(r)
+            with self.assertRaises(ValueError):
+                analysis.validate(r)
+
+    def test_transform_preserves_sign_matched_products(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('requires torch')
+        x, w = torch.randn(3, 8), torch.randn(8, 5)
+        a = numeric.transform(x, 'alternate', 1)
+        b = numeric.transform(w, 'alternate', 0)
+        self.assertTrue(torch.equal(a @ b, x.abs() @ w.abs()))
+        self.assertTrue((a[:, 1::2] <= 0).all() and (b[::2] >= 0).all())
+        for variant in ('uniform', 'sparse', 'tail', 'positive', 'alternate', 'gauss'):
+            t = numeric.transform(x.half(), variant, 1)
+            self.assertEqual(t.dtype, torch.float16)
+            self.assertTrue(t.isfinite().all())
 
 
 class ScheduleTests(unittest.TestCase):
