@@ -80,6 +80,34 @@ done
 - 仅 target 对完整的 MISMATCH（2）继续；参考不稳定、非有限或环境错误即停止。保留日志、退出码、四份 scale.json 和 windows.md、windows.csv、positions.csv、pairs.csv（仅 NPU）。按同卡同种子核对正反序输入及参考摘要。汇报每组实际分母、异常步、命中轮、首报、四分位及各位置曝光、连续段和峰值。运行成功只说明该配置下未观察到不一致。
 - 实验十一已有四轮原始结果时，另执行 `python3 -B -m sdc_lab.scale_analysis --e11 "$E11_ROOT"`，读取 f1/r2/r1/f2 下的 transfer.json，输出 e11-windows.md、e11-windows.csv、e11-positions.csv。逐步统计全部 hits，保留原报告。截图仅能复核首错，不足以统计所有位置。
 
+### 实验十二补测 · 二次校准连续时长
+
+主试验四轮完整后，在同一代码、容器和卡上使用相同 OUT 和 ROLE。补测单独写入 OUT/match，保留主试验全部数据。若使用部署包，执行 `bash run-match.sh`，或在仓库根目录执行以下等效命令。
+
+```bash
+#!/usr/bin/env bash
+set -eu
+opts=()
+case "${ROLE:?}" in
+  ref|target)
+    opts+=(--device "${D:?}" --label "physical-${P:?}")
+    if [ "$ROLE" = target ]; then opts+=(--continue-on-mismatch); fi ;;
+  *) exit 1 ;;
+esac
+if [ -e "${OUT:?}/match" ]; then echo "match already exists" >&2; exit 1; fi
+mkdir "$OUT/match"
+for tag in f1 r2 r1 f2; do
+  rc=0
+  "${PY:-python3}" -B -u -m sdc_lab.scale_match "$OUT" --tag "$tag" "${opts[@]}" > "$OUT/match/$tag.log" 2>&1 || rc=$?
+  echo "$rc" > "$OUT/match/$tag.exit"
+  tail -n 10 "$OUT/match/$tag.log"
+  if [ "$rc" != 0 ] && ! { [ "$ROLE" = target ] && [ "$rc" = 2 ]; }; then exit "$rc"; fi
+done
+"${PY:-python3}" -B -m sdc_lab.scale_match "$OUT"
+```
+
+每类只测首个形状的 stress。以同轮 MLA 连续 16 次和 64 次主乘法为两个目标，Attention 只参加短时对照。非 MLA 路径从 64 次开始（显存不足时从实际容量开始），至多三次测量不同宽度，按最近的时长选窗，再用独立的 3 次测量中位数给出偏差。选择过程不使用异常数。核对 match/summary.csv 中的实际宽度、时长比、是否落在 ±10% 内、异常步与窗口分布。若需移机汇总，在主试验和 match 的四轮原始文件齐备后运行 `python3 -B -m sdc_lab.scale_match "$OUT"`。
+
 ## 实验十一 跨模型前向调度迁移
 
 用 `experiment` 分支。NPU 仅跑真实计算和一致性校验，按上文核实容器、逻辑卡、物理卡和空闲状态。原故障机仅在用户指定时测物理卡 15（ref）和 6（target）。每卡单独保存。不得在 NPU 上执行软件扰动。

@@ -59,6 +59,14 @@ class DesignTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 analysis.timing(invalid)
 
+    def test_duration_refinement(self):
+        from sdc_lab.scale_match import tune
+        w, log = tune(66, lambda n: [.66*n]*3, 64, 128)
+        self.assertEqual(w, 100)
+        self.assertEqual([a['width'] for a in log], [64, 100])
+        w, log = tune(66, lambda n: [.1*n]*3, 32, 32)
+        self.assertEqual((w, len(log)), (32, 1))
+
     def test_matched_pairs_use_actual_durations(self):
         base = dict(tag='f1', model='MLA', tokens=8192, hidden=12288, profile='stress',
                     mode='C64', width=64, steps=128, errors=2, work_ratio=1.,
