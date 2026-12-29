@@ -25,13 +25,22 @@ CASES = {
 KEYS = (*bridge.FWD, 'out')
 BATCH = {g: 16 for g in 'DEF'}
 ASYNC = {'A': 10, 'C': 10, 'F': 2}
+# Experiment 9. Sweep length at depth 2, then vary depth at 16 and 64.
+# r16 uses the same five batches of KV buffers across all three queue depths.
+BURST_CASES = ('control', 'model_unit_w', 'inv3', 'model')
+BURSTS = {f'b{n}q{q}': (n, q, 0)
+          for n, depths in [(1, (0, 2)), (4, (2,)), (8, (2,)), (16, (0, 1, 2, 4)),
+                            (32, (2,)), (64, (0, 1, 2, 4))] for q in depths}
+BURSTS.update({f'r16q{q}': (16, q, 80) for q in (1, 2, 4)})
 
 
 def plan(case, reverse):
-    cases = tuple(CASES) if case == 'all' else (case,)
-    if case == 'numeric':
-        cases = tuple(mla_numeric.CASES)
-    groups = mla_numeric.GROUPS if case == 'numeric' else 'ABCDEF'
+    if case == 'burst':
+        cases, groups = BURST_CASES, BURSTS
+    elif case == 'numeric':
+        cases, groups = mla_numeric.CASES, mla_numeric.GROUPS
+    else:
+        cases, groups = (CASES if case == 'all' else (case,)), 'ABCDEF'
     jobs = [(c, g) for c in cases for g in groups]
     return jobs[::-1] if reverse else jobs
 
@@ -59,9 +68,15 @@ class Forward:
                          str(x.dtype).split('.')[-1])
         self.calls = 0
         self.ptrs = None
+        self.ring = None
 
     def project(self):
-        kv = self.x @ self.w
+        if self.ring is None:
+            kv = self.x @ self.w
+        else:
+            import torch
+            kv = self.ring[len(self.ptrs) % len(self.ring)]
+            torch.mm(self.x, self.w, out=kv)
         self.calls += 1
         if self.ptrs is not None:
             self.ptrs.append(kv.data_ptr())
@@ -80,7 +95,7 @@ class Forward:
 
 
 def forward_batch(model, group, n):
-    if group in 'EF':
+    if group in BURSTS or group in 'EF':
         projections = [model.project() for _ in range(n)]
         return [model.finish(kv) for kv in projections]
     return [model.run() for _ in range(n)]
@@ -126,12 +141,20 @@ class Queue:
 
 def measure(group, model, ref, steps, stream):
     import torch
-    width = BATCH.get(group, 1)
+    width, depth, ring = BURSTS.get(group, (BATCH.get(group, 1), ASYNC.get(group, 0), 0))
     model.ptrs = []
     checked = []
     torch.npu.synchronize()
+    if group in BURSTS:
+        torch.npu.reset_peak_memory_stats()
+        if ring:
+            # submit() waits on the old slot after computing a new batch. Thus
+            # depth+1 live batches are needed before a producer can wrap safely.
+            if ring < width * (depth + 1) or ring % width:
+                raise ValueError('KV ring too small or misaligned')
+            model.ring = [torch.empty_like(ref['kv']) for _ in range(ring)]
     start = time.perf_counter()
-    queue = Queue(stream, ASYNC[group], steps, ref) if group in ASYNC else None
+    queue = Queue(stream, depth, steps, ref) if depth else None
     try:
         for j in range(0, steps, width):
             batch = forward_batch(model, group, min(width, steps-j))
@@ -147,6 +170,12 @@ def measure(group, model, ref, steps, stream):
         checked = queue.results.int().cpu().tolist()
     torch.npu.synchronize()
     seconds = time.perf_counter() - start
+    extra = {}
+    if group in BURSTS:
+        extra = dict(width=width, depth=depth, ring=ring, peak_bytes=torch.npu.max_memory_allocated())
+        if ring and (len(set(model.ptrs[:ring])) != min(steps, ring) or model.ptrs[ring:] != model.ptrs[:-ring]):
+            raise RuntimeError('Unexpected KV address rotation')
+        model.ring = None
     if len(checked) != steps or len(model.ptrs) != steps:
         raise RuntimeError('Incomplete projection/check count')
     hits = {str(i): [k for k, bad in zip(ref, row) if bad]
@@ -154,7 +183,7 @@ def measure(group, model, ref, steps, stream):
     return dict(steps=steps, seconds=seconds, errors=len(hits), hits=hits,
                 first_step=int(next(iter(hits))) if hits else None,
                 keys=dict(Counter(k for keys in hits.values() for k in keys)),
-                **continuity.addresses(model.ptrs))
+                **continuity.addresses(model.ptrs), **extra)
 
 
 def disagreements(rows):
@@ -178,12 +207,13 @@ def status(report):
 def collect(args, report):
     import torch
     numeric = args.case == 'numeric'
-    draw = mla_numeric.operands if numeric else operands
+    draw = mla_numeric.operands if args.case in ('numeric', 'burst') else operands
     if numeric:
         report['stats'] = {}
     stream = torch.npu.Stream(device=args.device)
     cursor = 0
-    for case, group in plan(args.case, args.reverse):
+    jobs = plan(args.case, args.reverse)
+    for index, (case, group) in enumerate(jobs):
         if case not in report['inputs']:
             x, w = draw(case, args.seed, 'npu:%d' % args.device)
             report['inputs'][case] = [bridge.tensor(x), bridge.tensor(w)]
@@ -206,7 +236,7 @@ def collect(args, report):
             del ref
         cursor += model.calls
         report['rows'].append(row)
-        if group == ('A' if args.reverse else 'F'):
+        if index + 1 == len(jobs) or jobs[index + 1][0] != case:
             if [bridge.tensor(x), bridge.tensor(w)] != report['inputs'][case]:
                 raise RuntimeError('Input or weight changed during measurement')
             report['disagreements'][case] = disagreements([r for r in report['rows'] if r['case'] == case])
@@ -226,7 +256,7 @@ def run(args, report):
     source = hashlib.sha256()
     files = [__file__, bridge.__file__, continuity.__file__, compare.__file__, execution.__file__]
     configs = CASES
-    if args.case == 'numeric':
+    if args.case in ('numeric', 'burst'):
         files.append(mla_numeric.__file__)
         configs = mla_numeric.CASES
     for file in files:
@@ -267,15 +297,15 @@ def main():
     parser.add_argument('--device', required=True, type=int)
     parser.add_argument('--label', required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--case', choices=['all', *CASES, 'numeric'], default='all',
-                        help='numeric runs experiment 8, all runs the original experiment 7')
+    parser.add_argument('--case', choices=['all', *CASES, 'numeric', 'burst'], default='all',
+                        help='all: experiment 7, numeric: experiment 8, burst: experiment 9')
     parser.add_argument('--seed', type=int, default=2123)
     parser.add_argument('--reverse', action='store_true')
     parser.add_argument('--steps', type=int, default=36)
     parser.add_argument('--profile', action='store_true')
     args = parser.parse_args()
-    if args.case == 'numeric' and args.profile:
-        parser.error('Experiment 8 uses unprofiled measurements only')
+    if args.case in ('numeric', 'burst') and args.profile:
+        parser.error('Experiments 8 and 9 use unprofiled measurements only')
     if args.steps <= 0 or (args.profile and args.steps != 96):
         parser.error('Positive steps required, use --steps 96 with --profile')
     args.output.mkdir(parents=True)

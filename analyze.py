@@ -358,12 +358,19 @@ def main():
     mode.add_argument('--continuity', action='store_true', help='Read paired MLA continuity.json reports')
     mode.add_argument('--schedule', action='store_true', help='Read one pair of MLA scheduling or numeric reports')
     mode.add_argument('--schedule-matrix', action='store_true', help='Read four f1/r2/r1/f2 pairs from experiment 7 or 8')
-    parser.add_argument('--reference', required=True, type=Path)
+    mode.add_argument('--burst', action='store_true', help='Experiment 9, single device or paired four-round reports')
+    parser.add_argument('--reference', type=Path)
     parser.add_argument('--target', required=True, type=Path)
     parser.add_argument('--output', default=Path('results'), type=Path)
     args = parser.parse_args()
+    if not args.burst and args.reference is None:
+        parser.error('--reference is required except with --burst')
     try:
-        if args.schedule or args.schedule_matrix:
+        if args.burst:
+            from sdc_lab import burst_analysis
+            result, text = burst_analysis.analyze(args.target, args.reference)
+            prefix = 'burst'
+        elif args.schedule or args.schedule_matrix:
             from sdc_lab import schedule_analysis
             result, text = schedule_analysis.analyze(args.reference, args.target, args.schedule_matrix)
             prefix = 'schedule_matrix' if args.schedule_matrix else 'schedule'

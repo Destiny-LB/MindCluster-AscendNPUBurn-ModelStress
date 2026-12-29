@@ -38,9 +38,55 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 - 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
 
-## experiment 当前任务 · 实验八 MLA 数值覆盖
+## experiment 当前任务 · 实验九 MLA 连续投影与校验
 
-用户委托当前实验或实验八时执行本节。使用 GitHub 的 `experiment` 分支，两卡同一提交。按上文核实设备空闲状态、实际机型、容器和物理到逻辑映射，保留已有工作区。仅在用户指定的原故障机使用物理卡 15 为基准、6 为目标。在其他机器上遵循用户指定的卡号和角色。无需 NPU-Burn 和 profiler，不做故障注入。
+用户委托当前实验或实验九时，在 `experiment` 分支执行。先按上文核对设备和环境。正常机可独立运行、分析，无需另一张卡。仅在用户指定原故障机双卡复测时使用物理卡 15 为基准、6 为目标，两卡同一提交、同一环境。不要替换设备或停止其他任务。实验无需 NPU-Burn 和 profiler。不要对故障机执行软件模拟测试。
+
+1. 在已按上文部署的容器项目根目录，设置 P 为实际物理卡号，D 为容器逻辑号，PY 为解释器，ROLE 为 normal、ref 或 target。每卡用独立的输出目录。在 Bash 中执行下列函数。每阶段核实四套输入各 16 组均完整，参考失败组保留跳过记录。正常卡或基准卡异常时停止。目标卡完整自检异常可继续其余受托阶段。函数返回非零时保留日志并停止。
+
+```bash
+mkdir -p "${RESULTS:=./results}"
+OUT=$(mktemp -d "$RESULTS/burst-${P:?}.XXXXXXXX")
+burst() {
+    local tag=$1 rc=0
+    shift
+    "${PY:-python3}" -B -u -m sdc_lab.mla_schedule --case burst --device "${D:?}" \
+        --label "physical-$P" --output "${OUT:?}/$tag" "$@" > "$OUT/$tag.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$OUT/$tag.exit"
+    tail -n 5 "$OUT/$tag.log"
+    printf 'physical=%s report=%s exit=%s\n' "$P" "$OUT/$tag/schedule.json" "$rc"
+    "${PY:-python3}" -B - "$OUT/$tag/schedule.json" "$rc" "${ROLE:?}" <<'PY'
+from pathlib import Path
+import sys
+from sdc_lab.schedule_analysis import read, validate
+r = read(Path(sys.argv[1]))
+validate(r)
+expected = {"0": "PASS"}
+if sys.argv[3] == "target":
+    expected.update({"2": "MISMATCH", "3": "UNSTABLE_REFERENCE"})
+if sys.argv[3] not in ("normal", "ref", "target") or r["case"] != "burst" or expected.get(sys.argv[2]) != r["status"]:
+    raise SystemExit(1)
+PY
+}
+burst smoke --steps 97
+```
+
+2. 冒烟单列，97 步覆盖 80 个 KV 缓冲区的首次回绕和尾批。只委托冒烟时到此为止。正式测量按顺序逐轮执行，双卡任务每阶段核对两卡后再继续。
+
+```bash
+burst f1 --steps 2100 --seed 2123
+burst r2 --steps 2100 --seed 2136 --reverse
+burst r1 --steps 2100 --seed 2123 --reverse
+burst f2 --steps 2100 --seed 2136
+```
+
+3. 保留各卡 OUT 的原始日志、退出码、schedule.json。单卡用 `python3 analyze.py --burst --target "$OUT" --output "$RESULTS"`。双卡的 REF、TARGET 分别指向各卡 OUT，执行 `python3 analyze.py --burst --reference "$REF" --target "$TARGET" --output "$RESULTS"`。返回 report.md、analysis.json 及提交、环境和卡号映射。自检异常时横向 INCONCLUSIVE，输入差异、参考分歧、仲裁、跳过和测量异常分别列出。
+
+4. 每套输入 control、model_unit_w、inv3、model 都运行完整 MLA 前向子图。固定 q2 看批长 1/4/8/16/32/64，固定批长 16 与 64 比较同步 q0 和异步队列 q1/q2/q4。b16q2 对应实验八 F。r16q1/q2/q4 通过 mm 的 out 参数固定轮换 80 份 KV，在 r 组内比较队列深度。动态 b 与固定 r 之间还改变了输出分配方式。地址数只描述 KV 虚拟地址复用，显存为框架分配峰值。报告步数预算内命中轮、实际吞吐和显存，首错步表示逻辑步号。不要用正常卡吞吐推断故障检出率。
+
+## experiment 实验八 · MLA 数值覆盖
+
+用户委托实验八时执行本节。使用 GitHub 的 `experiment` 分支，两卡同一提交。按上文核实设备空闲状态、实际机型、容器和物理到逻辑映射，保留已有工作区。仅在用户指定的原故障机使用物理卡 15 为基准、6 为目标。在其他机器上遵循用户指定的卡号和角色。无需 NPU-Burn 和 profiler，不做故障注入。
 
 1. 按上文部署。在各卡对应的容器项目根目录设置 P 为物理号，D 为确认后的逻辑号，ROLE 为 ref 或 target，PY 为支持 torch_npu 的解释器，RESULTS 为可保留报告的目录。每张卡单独执行下列 Bash 函数。先冒烟，两卡均核对成功再开始正式测量。
 

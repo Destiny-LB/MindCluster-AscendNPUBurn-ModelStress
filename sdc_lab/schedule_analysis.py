@@ -24,10 +24,13 @@ def check_stats(s):
 
 def validate(r):
     numeric = r['case'] == 'numeric'
-    configs = lab.mla_numeric.CASES if numeric else lab.CASES
+    burst = r['case'] == 'burst'
+    configs = lab.mla_numeric.CASES if numeric or burst else lab.CASES
+    if burst:
+        require(not r['profile'], '连续计算实验不混入采集')
     if numeric:
         require(not r['profile'] and r['stats'].keys() == configs.keys(), '数值实验缺少统计或混入采集')
-    require(r['case'] in (*lab.CASES, 'all', 'numeric') and type(r['reverse']) is bool
+    require(r['case'] in (*lab.CASES, 'all', 'numeric', 'burst') and type(r['reverse']) is bool
             and type(r['profile']) is bool and r['steps'] > 0 and (not r['profile'] or r['steps'] == 96),
             '执行参数不符')
     require(r['label'] and r['code'] and r['models'] and all(r['env'][k] for k in ENV), '缺少环境或源码信息')
@@ -65,6 +68,15 @@ def validate(r):
             require(set(row['reference']) == set(keys), '缺少检查点')
             if numeric:
                 check_stats(row['kv_stats'])
+            if burst:
+                width, depth, ring = lab.BURSTS[g]
+                require((row['width'], row['depth'], row['ring']) == (width, depth, ring)
+                        and type(row['peak_bytes']) is int and row['peak_bytes'] > 0
+                        and math.isfinite(row['seconds']), '批长、队列、显存或耗时不符')
+                if ring:
+                    reuse = {str(ring): r['steps'] - ring} if r['steps'] > ring else {}
+                    require(row['slots'] == min(ring, r['steps']) and row['reuse'] == reuse,
+                            '固定地址轮换异常')
             for k, t in row['reference'].items():
                 tensor(t, [8192, {'kv_norm': 512, 'rope_input': 64}.get(k, 576)], dtype)
         diffs[c] = lab.disagreements(rows)
@@ -145,6 +157,7 @@ def references(run):
 
 def aggregate(rounds):
     first = rounds['f1']
+    require(first['target']['case'] != 'burst', '实验九请使用 --burst')
     numeric = first['target']['case'] == 'numeric'
     if numeric:
         require(first['target']['steps'] == 2100, '实验八正式矩阵每组需 2100 步')
@@ -189,8 +202,7 @@ def aggregate(rounds):
     return summary
 
 
-def batch_positions(rows):
-    width = lab.BATCH['F']
+def batch_positions(rows, width=lab.BATCH['F']):
     counts = Counter((int(step) - 1) % width for row in rows for step in row['hits'])
     return [dict(position=i + 1, errors=counts[i],
                  steps=sum((row['steps'] + width - 1 - i) // width for row in rows))
@@ -256,6 +268,7 @@ def analyze(reference, target, matrix=False):
              '同一步多个异常键只算一步。跳过组不计入测量分母。', '']
     if not matrix:
         pair = pair_reports(read(reference/lab.FILE), read(target/lab.FILE))
+        require(pair['target']['case'] != 'burst', '实验九请使用 --burst')
         if pair['target']['case'] == 'numeric':
             lines[0] = NUMERIC_TITLE
         return pair, '\n'.join(lines + describe(pair)) + '\n'
