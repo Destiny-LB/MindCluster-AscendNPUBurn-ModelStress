@@ -61,7 +61,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 "${probe[@]}" "${selection[@]}" --smoke
 ```
 
-核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，逐模型核对 by_model。全模型 baseline、coverage 和完整 rotation 分别为 24、88、171 组。轮换每轮 57 组（Dense 13、Qwen 22、DS 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。检查点数 Dense 28、DS 46、Qwen 28。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
+核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，逐模型核对 by_model。全模型 baseline、coverage 和完整 rotation 分别为 24、88、171 组。轮换每轮 57 组（Dense 13、Qwen 22、DS 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。检查点数 Dense 28、DS 46、Qwen 30。两个 MoE 模型均检查路由权重梯度 `d_prob` 与路由专家的 `d_swiglu`。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
 
 用户要求按用例库正式压测一遍时，冒烟通过后运行下列命令。`coverage` 默认每组 30 秒，全部 88 组有效测量 44 分钟（Dense 16 组，Qwen 和 DS 各 36 组）。`rotation` 默认每组 30 秒，全模型单轮有效测量 28 分 30 秒，完整三轮 85 分 30 秒。`baseline` 默认每组 30 秒，全部 24 组有效测量 12 分钟。只有用户另行指定单组时长时才追加 `--case-duration`。不要自动附加总时长。若明确指定总时长，追加 `--duration`，所有模型共享预算，可能截断最后一组或重复执行计划。核对实际完成的用例，不能将截短的测量描述为完整覆盖。
 

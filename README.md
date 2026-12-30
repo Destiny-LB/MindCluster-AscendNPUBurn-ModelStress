@@ -39,12 +39,14 @@ python3 main.py --model all --suite coverage --device "$D"
 | 模型 | 主要计算路径 | 前向检查点 | 中间梯度 | 权重梯度 |
 |---|---|---:|---:|---:|
 | [simplified_dense](sdc_lab/models/simplified_dense.py) | 融合多头注意力（MHA）、多查询注意力（MQA）或显式 MHA，全连接 SwiGLU | 10 | 14 | 4 |
-| [simplified_qwen](sdc_lab/models/simplified_qwen.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 10 | 13 | 5 |
+| [simplified_qwen](sdc_lab/models/simplified_qwen.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 10 | 15 | 5 |
 | [simplified_ds](sdc_lab/models/simplified_ds.py) | 多头潜在注意力（MLA）、分组路由、共享专家和路由专家 | 16 | 20 | 10 |
 
 三个模型在两处归一化反向传播中，都检查精度转换前的 FP32 分支梯度（`d_norm1_input_fp32`、`d_norm2_input_fp32`）和转换后、残差相加前的 BF16 分支梯度（`d_norm1_input`、`d_norm2_input`）。这些位置可以分别观察舍入或残差相加可能掩盖的差异。
 
 `d_silu` 记录 SiLU 输出收到的 BF16 梯度，即门控乘法反传后、乘以 SiLU 导数前的梯度。Dense 检查全连接分支，两个 MoE 检查路由专家，DS 还用 `d_shared_silu` 单独检查共享专家。新增梯度会增加参考存储和逐步比较开销。
+
+Qwen 和 DS 都检查路由专家的两个 BF16 梯度。`d_prob` 记录专家输出合并时传回给所选路由权重的梯度，形状为 `[tokens, topk]`。`d_swiglu` 记录第二次分组矩阵乘传回给 SwiGLU 输出的梯度，形状为 `[tokens × topk, expert_width]`。
 
 Dense 和 Qwen 另检查旋转后的 `Q_rope`，DS 的 `Q` 已包含旋转分量。两个 MoE 模型在专家筛选前检查全部 FP32 `router_scores`，Qwen 取 Softmax 输出，DS 取加偏置前的 Sigmoid 输出。其余检查点使用 BF16。
 

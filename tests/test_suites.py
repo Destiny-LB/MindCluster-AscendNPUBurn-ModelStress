@@ -564,6 +564,11 @@ class TensorTests(unittest.TestCase):
                     self.assertEqual(tuple(ref['dWgate_up'].shape), (2048, 2*case.params['ffn_width']))
                 else:
                     width, experts = case.params['expert_width'], case.params['experts']
+                    if job.model == QWEN:
+                        self.assertEqual(ref['d_prob'].shape, (case.tokens, model.topk))
+                        self.assertEqual(ref['d_swiglu'].shape, (case.tokens * model.topk, width))
+                        for key in ('d_prob', 'd_swiglu'):
+                            self.assertEqual(ref[key].dtype, torch.bfloat16)
                     self.assertEqual(tuple(ref['dW1'].shape), (experts, 2048, 2 * width))
                     self.assertEqual(tuple(ref['dW2'].shape), (experts, width, 2048))
                     if job.model == DS:
