@@ -106,7 +106,7 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual([c['target_case'] for c in result['targets'][0]['cases']], [2, 1])
 
     def test_plan_environment_and_multiplicity(self):
-        targets = [self.report('other', suite='coverage'), self.report('short', seeds=(1,)),
+        targets = [self.report('other', suite='baseline'), self.report('short', seeds=(1,)),
                    self.report('other_round', rounds=(1, 1)), self.report('more', repeat=2),
                    self.report('other_card', device='Ascend910B2C')]
         result = offline.evaluate(self.ref, targets)

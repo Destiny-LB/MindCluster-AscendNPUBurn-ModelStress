@@ -11,23 +11,23 @@
 
 ## 快速开始
 
-在已配置 CANN、PyTorch、torch_npu 和 NumPy 的昇腾环境中，进入项目根目录。每次调用只使用一张 NPU。要同时验证完整 Block、连续 FFN、MLA 和 GMM 梯度，请把下方三条命令的 `coverage` 全部替换为 `baseline`。下面假设目标卡在当前环境中的**逻辑编号**为 `0`，请按实际映射修改 `D`。`--label` 只给报告添加标签。
+在已配置 CANN、PyTorch、torch_npu 和 NumPy 的昇腾环境中，进入项目根目录。每次调用只使用一张 NPU。以下命令用 `baseline` 验证完整 Block、连续 FFN、MLA 和 GMM 梯度。下面假设目标卡在当前环境中的**逻辑编号**为 `0`，请按实际映射修改 `D`。`--label` 只给报告添加标签。
 
 ```bash
 D=0
-python3 main.py --model all --suite coverage --device "$D" --check-env
+python3 main.py --model all --suite baseline --device "$D" --check-env
 ```
 
-环境检查返回 `ENV_OK` 后，先对同一套用例做冒烟测试。每组测量 3 步，完整跑完应为 88 组、264 步。
+环境检查返回 `ENV_OK` 后，先对同一套用例做冒烟测试。完整 Block 每组测量 3 步，连续计算每组测量 3 个窗口，合计 54 组、1389 步。
 
 ```bash
-python3 main.py --model all --suite coverage --device "$D" --smoke
+python3 main.py --model all --suite baseline --device "$D" --smoke
 ```
 
-冒烟通过后，去掉 `--smoke` 运行完整压测。默认有效测量时间约 44 分钟。终端的 `Report` 行会打印本次报告目录。
+冒烟通过后，去掉 `--smoke` 运行完整压测。默认有效测量时间为 27 分钟。终端的 `Report` 行会打印本次报告目录。
 
 ```bash
-python3 main.py --model all --suite coverage --device "$D"
+python3 main.py --model all --suite baseline --device "$D"
 ```
 
 只想先验证一组前反向计算时，可以运行 `python3 main.py --model simplified_qwen --device "$D" --smoke`。
@@ -56,10 +56,13 @@ Dense 和 Qwen 另检查旋转后的 `Q_rope`，DS 的 `Q` 已包含旋转分量
 
 | `--suite` | 适用场景 | Dense | Qwen | DS | 合计 | 有效测量时间 |
 |---|---|---:|---:|---:|---:|---:|
-| `baseline` | 历史配置、完整 Block、连续 FFN、MLA 和 GMM 梯度 | 8 | 8 | 8 | 24 组 | 12 分钟 |
-| `coverage` | 测试 Dense 的注意力、归一化及长度和宽度边界，覆盖 MoE 的长度、种子、专家数、TopK 和专家宽度组合 | 16 | 36 | 36 | 88 组 | 44 分钟 |
-| `rotation` 单轮 | 分轮巡检，每轮覆盖 MoE 原五个参数在常规取值下的两两组合 | 13 | 22 | 22 | 57 组 | 28 分 30 秒 |
-| `rotation` 全三轮 | 扩展配置范围，包含完整的 `coverage` 用例集 | 39 | 66 | 66 | 171 组 | 85 分 30 秒 |
+| `baseline` | 日常筛查，覆盖历史异常、连续计算、结构变化和参数边界 | 18 | 18 | 18 | 54 组 | 27 分钟 |
+| `rotation` 单轮 | 分轮巡检，每轮覆盖两个 MoE 模型各自的五参数两两组合 | 13 | 22 | 22 | 57 组 | 28 分 30 秒 |
+| `rotation` 全三轮 | 扩展完整 Block 的参数组合，覆盖全部 27 种常规长度、专家数、TopK 三元组合 | 39 | 66 | 66 | 171 组 | 85 分 30 秒 |
+
+`baseline` 前 24 组保留历史配置和连续计算路径，后 30 组扩展 Dense 的长度、宽度和结构，以及两个 MoE 模型的路由负载和参数组合。只选一个模型时共 18 组，有效测量 9 分钟。
+
+`rotation` 仅运行完整 Block。三轮共有 159 种不同配置，六组历史异常配置每轮执行一次，其余配置各执行一次。两套计划各有独立配置，需要验证连续计算时请选择 `baseline`。
 
 使用 `--round 1`、`--round 2` 或 `--round 3` 选择单轮，省略时依次执行三轮。`--list-cases` 可以在没有 NPU 的环境中预览执行顺序和完整参数。
 
@@ -70,11 +73,11 @@ python3 main.py --model all --suite rotation --round 1 --device "$D"
 
 要调整每组时长，使用 `--case-duration`，单位为秒。`--duration` 限制所有模型共享的有效测量总秒数，可能截断或重复计划。需要完整执行一遍预设用例集时，省略 `--duration`。
 
-冒烟时，每个完整 Block 用例跑 3 步，每个连续计算用例跑 3 个完整窗口。全模型 `baseline` 为 24 组、1299 步，其中完整 Block 前反向 51 步、FFN 前向 480 步、MLA 投影与权重梯度 384 步、GMM 梯度 384 步。按模型统计，Dense 495 步，Qwen 402 步，DS 402 步。
+冒烟时，每个完整 Block 用例跑 3 步，每个连续计算用例跑 3 个完整窗口。全模型 `baseline` 为 54 组、1389 步，其中完整 Block 前反向 141 步、FFN 前向 480 步、MLA 投影与权重梯度 384 步、GMM 梯度 384 步。按模型统计，Dense 525 步，Qwen 432 步，DS 432 步。
 
 ### Dense 的连续 FFN 前向
 
-`baseline` 中 Dense 第 2、4、6 组使用 `path=ffn`。其余 5 组执行完整 Block 的前反向。三个模型交替运行时，下表三组分别位于总计划第 4、10、16 组。每组仍分配 30 秒。`coverage` 和 `rotation` 保留原有的完整 Block 设计，不含独立 FFN、MLA 或连续 GMM 梯度。
+`baseline` 中 Dense 第 2、4、6 组使用 `path=ffn`。其余 15 组执行完整 Block 的前反向。三个模型交替运行时，下表三组分别位于总计划第 4、10、16 组。每组分配 30 秒。
 
 | Dense 序号 | Tokens | 隐藏维 H | Gate/Up 输出宽度 | 张量精度 | 种子 | 每窗投影次数 |
 |---|---:|---:|---:|---|---:|---:|
@@ -97,14 +100,16 @@ python3 main.py --model simplified_dense --path ffn --device "$D" \
 
 ### Dense 的完整 Block
 
-`baseline` 中的完整 Block 均使用融合 MHA 和 RMSNorm。`coverage` 的 16 组中有 10 组沿用该结构，另外 6 组按下表执行。`rotation` 在相同的长度、种子和 FFN 宽度上使用同一结构。下表的序号只统计 Dense 用例，种子均为 2123。
+Dense 的 `baseline` 包含 15 组完整 Block。10 组使用融合 MHA 和 RMSNorm，其余 5 组如下。序号只统计 Dense，种子均为 2123。
 
 | Dense 序号 | Tokens / FFN 宽度 | 注意力 | 两处归一化 |
 |---|---|---|---|
-| 4、9 | 512 / 6143、2048 / 6145 | 显式 MHA | RMSNorm |
-| 12、13 | 128 / 6146、512 / 6142 | 融合 MQA | LayerNorm |
-| 15 | 2048 / 6142 | 融合 MHA | LayerNorm |
-| 16 | 2048 / 6146 | 融合 MQA | RMSNorm |
+| 9 | 127 / 6145 | 融合 MQA | RMSNorm |
+| 15、16 | 512 / 6143、2048 / 6145 | 显式 MHA | RMSNorm |
+| 17 | 128 / 6146 | 融合 MQA | LayerNorm |
+| 18 | 2048 / 6142 | 融合 MHA | LayerNorm |
+
+`rotation` 每轮都包含三种注意力和两种归一化。固定 513 tokens、FFN 宽度 6144、种子 2123 和 RMSNorm 后，第 1、2、3 轮分别执行融合 MHA、显式 MHA、融合 MQA。三轮合计涵盖注意力与归一化的六种搭配。
 
 - 显式 MHA 分步计算 QKᵀ、缩放、因果掩码、Softmax 和与 V 的矩阵乘。在 FP32 分数上应用布尔掩码并计算 Softmax。注意力矩阵随序列长度平方增长，手动复测长序列时需留意显存。
 - MQA 使用 16 个查询头和 1 个共享的键值头。初始化时保留原 Q 权重和 K、V 各自的第一个头，使同一长度、宽度和种子下的其余权重、输入和上游梯度保持一致。
@@ -112,7 +117,7 @@ python3 main.py --model simplified_dense --path ffn --device "$D" \
 
 ### DS 的连续 MLA 投影与权重梯度
 
-`baseline` 中 DS 第 4、6 组使用 `path=mla`，其余 6 组仍执行完整 Block。独立路径只执行 MLA 的 KV 压缩、归一化、上投影、RoPE 和压缩权重的反向传播，不涉及注意力核、Q 分支或专家路由。两组均为 8192 tokens，隐藏维度 12288，窗口长度 64。
+`baseline` 中 DS 第 4、6 组使用 `path=mla`，其余 16 组执行完整 Block。独立路径只执行 MLA 的 KV 压缩、归一化、上投影、RoPE 和压缩权重的反向传播，不涉及注意力核、Q 分支或专家路由。两组均为 8192 tokens，隐藏维度 12288，窗口长度 64。
 
 | 全模型序号 | 精度 | KV 压缩权重幅度 | 种子 |
 |---|---|---|---:|
@@ -133,7 +138,7 @@ python3 main.py --model simplified_ds --path mla --device "$D" \
 
 ### Qwen 的连续 GMM1 反向计算
 
-`baseline` 保留 6 组完整 Qwen Block。另两组使用 BF16、隐藏维度 2048、专家中间宽度 768、TopK 8，每窗连续计算 64 次目标梯度。
+`baseline` 包含 16 组完整 Qwen Block。另两组使用 BF16、隐藏维度 2048、专家中间宽度 768、TopK 8，每窗连续计算 64 次目标梯度。
 
 | 全模型序号 | Qwen 序号 | 路径 | Tokens | 专家数 | 种子 | 每个专家平均接收的 token 数 |
 |---|---|---|---:|---:|---:|---:|
@@ -153,23 +158,31 @@ python3 main.py --model simplified_qwen --path gmm_dw --device "$D" \
 
 ### Qwen 与 DS 的差异化配置
 
-`baseline` 中两个 MoE 模型的完整 Block 使用默认结构和常规长度。`coverage` 中下列五组均使用 64 个路由专家、TopK 8、种子 2123。序号分别在各模型内部计数。`rotation` 三轮合计包含这五组，每组出现一次。
+下表按各模型在 `baseline` 中的序号列出五组特殊配置，均使用 64 个路由专家、TopK 8、种子 2123。`rotation` 三轮合计包含这五组，每组出现一次。
 
 | 模型 | 序号 | Tokens | 参数变化 |
 |---|---:|---:|---|
-| Qwen | 23 | 1856 | 采样较少专家负载超过 256 个 token 的情形 |
-| Qwen | 26 | 2176 | 采样较多专家负载超过 256 个 token 的情形 |
-| DS | 23 | 2048 | 共享专家宽度为 511 |
-| DS | 29 | 2240 | MLA 的 KV 投影秩为 513，另保留 64 个旋转通道 |
-| DS | 30 | 2304 | MLA 的 Q 投影秩为 1535 |
+| Qwen | 9 | 1856 | 采样较少专家负载超过 256 个 token 的情形 |
+| Qwen | 10 | 2176 | 采样较多专家负载超过 256 个 token 的情形 |
+| DS | 9 | 2048 | 共享专家宽度为 511 |
+| DS | 10 | 2240 | MLA 的 KV 投影秩为 513，另保留 64 个旋转通道 |
+| DS | 11 | 2304 | MLA 的 Q 投影秩为 1535 |
 
 Qwen 使用自然路由，实际专家负载会随输入改变。DS 先按默认形状生成权重、输入和上游梯度，再调整相应投影。共享专家和路由专家的宽度独立设置。调整投影秩可能改变后续路由。
 
-两两组合覆盖按 128、512、2048 三个常规长度、专家数、TopK、种子 2123 至 2125 和路由专家宽度这五个参数统计。额外长度和 DS 结构参数仅在指定配置中取样。
+按模型分别统计常规长度（128、512、2048）下的完整 Block。专家数取 64、128、256，TopK 取 2、4、8。加入种子 2123 至 2125、路由专家宽度（Qwen 766 至 770，DS 510 至 514）后，共有 114 种两两组合。
+
+| 用例集 | 长度、专家数、TopK 两两组合 | 五参数两两组合 | 长度、专家数、TopK 三元组合 |
+|---|---:|---:|---:|
+| `baseline` Qwen | 27/27 | 91/114 | 11/27 |
+| `baseline` DS | 27/27 | 87/114 | 11/27 |
+| `rotation` Qwen、DS 各自 | 每轮 27/27 | 每轮 114/114 | 三轮合计 27/27 |
+
+以上只统计参数组合，不能直接推断芯片内部计算路径覆盖率或故障检出率。
 
 ### 历史异常配置优先执行
 
-使用 `--model all` 时，`baseline`、`coverage` 和 `rotation` 的每一轮都优先执行以下六组配置。第 4、7 组仍执行 Dense 用例，保持三个模型交替运行。
+使用 `--model all` 时，`baseline` 和 `rotation` 的每一轮都优先执行以下六组配置。第 4、7 组仍执行 Dense 用例，保持三个模型交替运行。
 
 | 轮内序号 | 模型 | Tokens | Seed | 参数 |
 |---|---|---:|---:|---|
