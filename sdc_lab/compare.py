@@ -1,4 +1,4 @@
-"""Exact comparisons. Use packed int64 only for the model's declared BF16 weight gradients."""
+"""Exact comparisons. Use packed int64 only for the model's declared 16-bit weight gradients."""
 
 
 def nonfinite_keys(keys, gold):
@@ -19,7 +19,7 @@ def _flags(model, gold, values):
         dtype = torch.float32 if key in fp32 else common_dtype
         if a.shape != b.shape or a.dtype != dtype or b.dtype != dtype:
             raise RuntimeError('Unexpected shape/dtype at ' + key)
-        if key in model.DW and dtype == torch.bfloat16:
+        if key in model.DW and dtype in (torch.bfloat16, torch.float16):
             # Odd Dense widths can end midway through a four-BF16 pack.
             # Keep original tensors intact for reporting logical coordinates.
             if a.size(-1) % 4:
@@ -49,7 +49,7 @@ def mismatch_details(model, key, ref, got):
     a, b = ref.reshape(-1), got.reshape(-1)
     raw_type, width = (torch.int32, 8) if ref.dtype == torch.float32 else (torch.int16, 4)
     bitmask = (1 << (8 * ref.element_size())) - 1
-    packed = key in model.DW and ref.dtype == torch.bfloat16
+    packed = key in model.DW and ref.dtype in (torch.bfloat16, torch.float16)
     first = None
     count = 0
     bad = 0

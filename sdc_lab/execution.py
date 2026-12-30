@@ -64,9 +64,9 @@ def checked_window(spec, model, gold, window, *, batch_size=8):
         count = min(batch_size, window - checked)
         rows = list(islice(stream, count))
         if len(rows) != count:
-            raise RuntimeError('Incomplete FFN window')
+            raise RuntimeError('Incomplete projection window')
         if checked + count == window and next(stream, None) is not None:
-            raise RuntimeError('Oversized FFN window')
+            raise RuntimeError('Oversized projection window')
         hits = window_differences(spec, gold, rows)
         for i in range(count):
             checked += 1

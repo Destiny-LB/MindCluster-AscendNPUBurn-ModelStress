@@ -24,6 +24,13 @@ def rms_norm(t, dtype):
     return rms_norm_fp32(t.float()).to(dtype)
 
 
+def rotary_pairs(x, cos, sin):
+    # DS RoPE uses adjacent real/imaginary pairs, broadcast across heads.
+    import torch
+    a, b = x.unflatten(-1, (x.shape[-1] // 2, 2)).unbind(-1)
+    return torch.stack((a * cos - b * sin, b * cos + a * sin), -1).flatten(-2)
+
+
 class Checkpoints:
     """Collect the declared activations and gradients for one forward/backward pass."""
 

@@ -61,9 +61,9 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 "${probe[@]}" "${selection[@]}" --smoke
 ```
 
-核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps 为计划中每组 3×window 之和（无 window 时按 1），逐模型核对 by_model。全模型 baseline、coverage 和完整 rotation 分别为 24、88、171 组。轮换每轮 57 组（Dense 13、Qwen 22、DS 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。全模型 baseline 冒烟 543 步（Dense 495、Qwen 和 DS 各 24）。完整 Block 检查点数 Dense 28、DS 46、Qwen 30。两个 MoE 模型均检查路由权重梯度 `d_prob` 与路由专家的 `d_swiglu`。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，完整 Block 其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
+核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps 为计划中每组 3×window 之和（无 window 时按 1），逐模型核对 by_model。全模型 baseline、coverage 和完整 rotation 分别为 24、88、171 组。轮换每轮 57 组（Dense 13、Qwen 22、DS 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。全模型 baseline 冒烟 921 步（Dense 495、Qwen 24、DS 402）。完整 Block 检查点数 Dense 28、DS 46、Qwen 30。两个 MoE 模型均检查路由权重梯度 `d_prob` 与路由专家的 `d_swiglu`。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，完整 Block 其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
 
-全模型 baseline 第 4、10、16 组为 Dense 独立 FFN 前向，分别检查 FP16、BF16、FP32 的 gate_up、swiglu、out。每步对应一次 FFN，冒烟每组 3 个窗口。报告时分别列出 path、tokens、hidden、precision、profile、window、seed、case_steps、case_errors、首个差异及参考状态，勿合并计算 FFN 和完整 Block 的异常率。coverage、rotation 和省略套件的手动默认计划均不含连续 FFN。若两卡均 PASS，可用原有横向比较检查稳定差异。
+全模型 baseline 第 4、10、16 组为 Dense 独立 FFN 前向，分别检查 FP16、BF16、FP32 的 gate_up、swiglu、out。第 12、18 组为 DS 独立 MLA，分别使用 FP16 unit 和 BF16 scaled，均为 8192 tokens、hidden 12288、window 64。核对 kv_proj、kv、k_rope、d_kv_proj、dWkva 五项。每步对应一次 FFN 前向或一次 MLA 投影及权重梯度，冒烟每组 3 个窗口。报告时分别列出 path、tokens、hidden、precision、profile、window、seed、case_steps、case_errors、首个差异及参考状态，分别统计 FFN、MLA 和完整 Block 的异常率。coverage、rotation 和省略套件的手动默认计划均不含连续 FFN 或 MLA。若两卡均 PASS，可用原有横向比较检查稳定差异。
 
 用户要求按用例库正式压测一遍时，冒烟通过后运行下列命令。`coverage` 默认每组 30 秒，全部 88 组有效测量 44 分钟（Dense 16 组，Qwen 和 DS 各 36 组）。`rotation` 默认每组 30 秒，全模型单轮有效测量 28 分 30 秒，完整三轮 85 分 30 秒。`baseline` 默认每组 30 秒，全部 24 组有效测量 12 分钟。只有用户另行指定单组时长时才追加 `--case-duration`。不要自动附加总时长。若明确指定总时长，追加 `--duration`，所有模型共享预算，可能截断最后一组或重复执行计划。核对实际完成的用例，不能将截短的测量描述为完整覆盖。
 
@@ -71,7 +71,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 "${probe[@]}" "${selection[@]}"
 ```
 
-手动模式将 selection 换成手动参数。原单模型矩阵例为 `selection=(--seq-length 128 512 2048 4096 --seed 2123 2124)`。按上文检查环境、冒烟。手动正式压测默认总时长 3600 秒，每组 60 秒。Dense 可传 --ffn-width、--attention、--norm，复测时按 plan.json 保留这三个参数。MoE 可传 --experts、--topk、--expert-width。Qwen 的额外长度为 1856、2176，DS 为 2240、2304。DS 复测时还要按 plan.json 传 --q-rank、--kv-rank、--shared-width，避免用默认结构代替原用例。取值见 README。每次修改 models 后重新构造 probe。
+手动模式将 selection 换成手动参数。原单模型矩阵例为 `selection=(--seq-length 128 512 2048 4096 --seed 2123 2124)`。按上文检查环境、冒烟。手动正式压测默认总时长 3600 秒，每组 60 秒。独立路径按 plan.json 还原 --path ffn 或 --path mla，以及 --hidden、--precision、--profile、--window、--seq-length 和 --seed，不混用完整 Block 参数。完整 Block 中 Dense 可传 --ffn-width、--attention、--norm，复测时按 plan.json 保留这三个参数。MoE 可传 --experts、--topk、--expert-width。Qwen 的额外长度为 1856、2176，DS 为 2240、2304。DS 完整 Block 复测时还要按 plan.json 传 --q-rank、--kv-rank、--shared-width，避免用默认结构代替原用例。取值见 README。每次修改 models 后重新构造 probe。
 
 有效测量时间不含初始化、参考建立和首次测量异常的取证时间。日志时间用 UTC。每组只在首次测量异常时详细取证，之后继续逐步全量比较并累计统计，不追加复算。用户要求首错即停时加 `--stop-on-error`。若超时、被中断或仍显示 RUNNING，按未完成处理。
 

@@ -52,9 +52,10 @@ class LibraryTests(unittest.TestCase):
                 self.assertCountEqual([p.stem for p in files], cases.SUITES)
                 baseline, = suite(model, 'baseline')
                 defaults = cases.expand(MODELS[model])
-                if model == DENSE:
-                    self.assertEqual(len(baseline), 8)
-                    defaults = [c for c in defaults if c.seed == 2123 or c.tokens == 4096]
+                self.assertEqual(len(baseline), 8)
+                if model in (DENSE, DS):
+                    replaced = (128, 512, 2048) if model == DENSE else (128, 512)
+                    defaults = [c for c in defaults if c.seed != 2124 or c.tokens not in replaced]
                     baseline = [c for c in baseline if 'path' not in c.params]
                 self.assertCountEqual(baseline, defaults)
                 coverage, = suite(model, 'coverage')
@@ -232,6 +233,7 @@ class LibraryTests(unittest.TestCase):
                 expected.append(job.case)
             for library in cases.SUITES:
                 variants = [c for c in itertools.chain(*suite(name, library))
+                            if 'path' not in c.params
                             if c.tokens in MODELS[name].EXTRA_LENGTHS or
                             any(c.params[k] != default for k, (default, _) in MODELS[name].PARAMETERS.items()
                                 if k in ('q_rank', 'kv_rank', 'shared_width'))]
@@ -287,16 +289,16 @@ class LibraryTests(unittest.TestCase):
             stack.enter_context(patch.object(sys, 'argv', ['main.py', '--model', QWEN, DS, DENSE,
                                                         '--suite', 'baseline', '--smoke', '--no-digest', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            ffn = MODELS[DENSE].PATHS['ffn']
-            stack.enter_context(patch.object(ffn, 'setup', return_value={'missing_ops': []}))
+            for variant in (MODELS[DENSE].PATHS['ffn'], MODELS[DS].PATHS['mla']):
+                stack.enter_context(patch.object(variant, 'setup', return_value={'missing_ops': []}))
+                stack.enter_context(patch.object(variant, 'Model', side_effect=lambda *a, window, **kw:
+                                                MagicMock(run_window=lambda: [{} for _ in range(window)])))
             for spec in MODELS.values():
                 stack.enter_context(patch.object(spec, 'setup', return_value={'missing_ops': []}))
                 stack.enter_context(patch.object(spec, 'Model', return_value=spec))
                 stack.enter_context(patch.object(spec, 'run', return_value={'x': 1}, create=True))
             stack.enter_context(patch.object(execution, 'nonfinite_keys', return_value=[]))
             stack.enter_context(patch.object(execution, 'mismatch_details', return_value={}))
-            stack.enter_context(patch.object(ffn, 'Model', side_effect=lambda *a, window, **kw:
-                                            MagicMock(run_window=lambda: [{} for _ in range(window)])))
             stack.enter_context(patch.object(execution, 'window_differences',
                                              side_effect=lambda spec, ref, rows: [[] for _ in rows]))
             diffs = stack.enter_context(patch.object(execution, 'differences'))
@@ -307,7 +309,7 @@ class LibraryTests(unittest.TestCase):
             plan = json.loads((path/'plan.json').read_text())
             events = [json.loads(s) for s in (path/'events.jsonl').read_text().splitlines()]
             self.assertEqual((info['status'], info['cases'], info['steps'], info['errors']),
-                             ('MISMATCH', 24, 543, 1))
+                             ('MISMATCH', 24, 921, 1))
             self.assertEqual([info['by_model'][m]['errors'] for m in (QWEN, DS, DENSE)], [1, 0, 0])
             done = [e for e in events if e['kind']=='CASE_DONE']
             self.assertEqual([e['case_errors'] for e in done], [1] + [0]*23)

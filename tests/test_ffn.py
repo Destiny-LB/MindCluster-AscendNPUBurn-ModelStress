@@ -14,7 +14,7 @@ DENSE = 'simplified_dense'
 class FFNTests(unittest.TestCase):
     def test_baseline_and_replay(self):
         plan = runner.parse(['--model', 'all', '--suite', 'baseline']).plan
-        jobs = [j for j in plan if 'path' in j.case.params]
+        jobs = [j for j in plan if j.case.params.get('path') == 'ffn']
         self.assertEqual([plan.index(j) + 1 for j in jobs], [4, 10, 16])
         self.assertEqual({j.case.params['precision'] for j in jobs}, set(ffn.DTYPES))
         for j in jobs:

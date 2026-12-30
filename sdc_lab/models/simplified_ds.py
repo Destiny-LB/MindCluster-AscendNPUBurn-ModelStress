@@ -1,7 +1,9 @@
 """Single BF16 DeepSeek-V3-style MoE block. Expanded MLA, no cache or optimizer."""
-from ._common import Checkpoints, rms_norm
+from . import _ds_mla
+from ._common import Checkpoints, rms_norm, rotary_pairs
 from ._moe import init_moe, resize_channels, resize_experts
 
+PATHS = {'mla': _ds_mla}
 LENGTHS = (128, 512, 2048, 4096)
 EXTRA_LENGTHS = (2240, 2304)
 SMOKE_LENGTH = 512
@@ -98,9 +100,7 @@ class Model:
         self.weights = (qa, qb, kva, kvb, wo, wr, w1, w2, ws1, ws2)
 
     def rope(self, x):
-        # Adjacent real/imaginary pairs, broadcast across heads.
-        a, b = x.unflatten(-1, (ROPE // 2, 2)).unbind(-1)
-        return torch.stack((a * self.cos - b * self.sin, b * self.cos + a * self.sin), -1).flatten(-2)
+        return rotary_pairs(x, self.cos, self.sin)
 
     def attention(self, x, capture):
         qa, qb, kva, kvb, wo = self.weights[:5]
