@@ -1,5 +1,7 @@
 # MindCluster-AscendNPUBurn-ModelStress
 
+本分支 `block-stress` 用于单层 Transformer Block 压测与历史故障回归。
+
 面向昇腾 NPU 的模型级静默数据损坏（SDC）压测工具。通过重复执行 Transformer 模型的前向和反向传播，检查相同输入下的激活值、中间梯度和权重梯度是否一致。
 
 - **单卡自比较**用于初筛。每张卡独立建立参考，逐步检查计算结果，记录出现差异的用例和检查点。
@@ -69,7 +71,7 @@ python3 main.py --model all --suite rotation --round 1 --device "$D"
 
 ### 历史异常回归
 
-`fix/block-sdc` 从重构前的 `135af74` 分出。保留原来的随机上游梯度、权重生成顺序、路由与矩阵尺寸。`regression` 从现有用例中抽取六组，按 Dense、Qwen3、DS3 交替执行。前三组分别使用长度和种子 (128, 2123)、(512, 2123)、(2048, 2124)。后续三组补充另外的 MoE 配置。完整参数可在本机预览。
+`block-stress` 从重构前的 `135af74` 分出。保留原来的随机上游梯度、权重生成顺序、路由与矩阵尺寸。`regression` 从现有用例中抽取六组，按 Dense、Qwen3、DS3 交替执行。前三组分别使用长度和种子 (128, 2123)、(512, 2123)、(2048, 2124)。后续三组补充另外的 MoE 配置。完整参数可在本机预览。
 
 ```bash
 python3 main.py --model all --suite regression --list-cases
