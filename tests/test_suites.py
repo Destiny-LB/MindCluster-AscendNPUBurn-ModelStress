@@ -31,7 +31,7 @@ def identity(case):
 
 class LibraryTests(unittest.TestCase):
     def test_saved_suites(self):
-        self.assertEqual(cases.SUITES, ('baseline', 'coverage', 'rotation'))
+        self.assertEqual(cases.SUITES, ('baseline', 'coverage', 'rotation', 'regression'))
         for model, expected, counts in (
             (DENSE, 16, [13]*3),
             (QWEN, 36, [22]*3),
@@ -45,6 +45,22 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(len(coverage), expected)
                 rounds = suite(model, 'rotation')
                 self.assertEqual(list(map(len, rounds)), counts)
+
+    def test_regression_keeps_historical_cases_and_order(self):
+        plan = runner.parse(['--model', 'all', '--suite', 'regression']).plan
+        dense = dict(ffn_width=6144)
+        qwen = dict(experts=128, topk=8, expert_width=768)
+        ds = dict(experts=256, topk=8, expert_width=512)
+        self.assertEqual([(j.model, j.case.tokens, j.case.seed, j.case.params) for j in plan], [
+            (DENSE, 128, 2123, dense),
+            (QWEN, 512, 2123, qwen),
+            (DS3, 2048, 2124, ds),
+            (QWEN, 512, 2124, qwen),
+            (DS3, 4096, 2123, ds),
+            (QWEN, 2048, 2124, qwen),
+        ])
+        for job in plan:
+            self.assertIn(job.case, suite(job.model, 'coverage')[0])
 
     def test_unregistered_suite_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -119,7 +135,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(len(runner.parse(['--model', 'all', '--suite', 'coverage']).plan), 88)
 
     def test_suite_timing(self):
-        for name, count in [('baseline', 24), ('coverage', 88), ('rotation', 171)]:
+        for name, count in [('regression', 6), ('baseline', 24), ('coverage', 88), ('rotation', 171)]:
             flags = ['--model', 'all', '--suite', name]
             args = runner.parse(flags)
             self.assertIsNone(args.duration)
