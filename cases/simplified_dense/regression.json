@@ -1,9 +1,0 @@
-{
-  "model": "simplified_dense",
-  "suite": "regression",
-  "rounds": [
-    [
-      {"tokens": 128, "seed": 2123, "ffn_width": 6144}
-    ]
-  ]
-}

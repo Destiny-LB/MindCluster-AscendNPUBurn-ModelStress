@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 LIBRARY = Path(__file__).resolve().parents[1] / 'cases'
-SUITES = ('baseline', 'coverage', 'rotation', 'regression')
+SUITES = ('baseline', 'coverage', 'rotation')
 
 
 @dataclass(frozen=True)

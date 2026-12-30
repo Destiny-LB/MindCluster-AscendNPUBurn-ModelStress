@@ -3,12 +3,12 @@
   "suite": "baseline",
   "rounds": [
     [
-      {"tokens": 128, "seed": 2123, "experts": 128, "topk": 8, "expert_width": 768},
-      {"tokens": 128, "seed": 2124, "experts": 128, "topk": 8, "expert_width": 768},
       {"tokens": 512, "seed": 2123, "experts": 128, "topk": 8, "expert_width": 768},
       {"tokens": 512, "seed": 2124, "experts": 128, "topk": 8, "expert_width": 768},
-      {"tokens": 2048, "seed": 2123, "experts": 128, "topk": 8, "expert_width": 768},
       {"tokens": 2048, "seed": 2124, "experts": 128, "topk": 8, "expert_width": 768},
+      {"tokens": 128, "seed": 2123, "experts": 128, "topk": 8, "expert_width": 768},
+      {"tokens": 128, "seed": 2124, "experts": 128, "topk": 8, "expert_width": 768},
+      {"tokens": 2048, "seed": 2123, "experts": 128, "topk": 8, "expert_width": 768},
       {"tokens": 4096, "seed": 2123, "experts": 128, "topk": 8, "expert_width": 768},
       {"tokens": 4096, "seed": 2124, "experts": 128, "topk": 8, "expert_width": 768}
     ]
