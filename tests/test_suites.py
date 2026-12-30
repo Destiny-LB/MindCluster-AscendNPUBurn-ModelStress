@@ -76,15 +76,16 @@ class LibraryTests(unittest.TestCase):
                     self.assertEqual(actual, expected)
 
     def test_unregistered_suite_is_rejected(self):
+        name = 'unregistered'
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / DENSE / 'coverage.json'
+            path = Path(tmp) / DENSE / f'{name}.json'
             path.parent.mkdir()
             row = dict(tokens=128, seed=2123, ffn_width=6144, attention='mha', norm='rmsnorm')
-            path.write_text(json.dumps(dict(model=DENSE, suite='coverage', rounds=[[row]])))
+            path.write_text(json.dumps(dict(model=DENSE, suite=name, rounds=[[row]])))
             with self.assertRaisesRegex(ValueError, 'Unknown suite'):
-                cases.load_suite(DENSE, MODELS[DENSE], 'coverage', tmp)
+                cases.load_suite(DENSE, MODELS[DENSE], name, tmp)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            runner.parse(['--suite', 'coverage'])
+            runner.parse(['--suite', name])
 
     def test_rotation_membership(self):
         for model, unique in ((DENSE, 37), (QWEN, 60), (DS, 62)):
@@ -218,7 +219,7 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(runner.parse(flags + ['--case-duration', '7']).case_duration, 7)
         self.assertEqual(runner.parse([]).case_duration, 60)
 
-    def test_joint_coverage(self):
+    def test_moe_parameter_combinations(self):
         for name, width in ((QWEN, 768), (DS, 512)):
             levels = [(128, 512, 2048), (64, 128, 256), (2, 4, 8), (2123, 2124, 2125),
                       range(width - 2, width + 3)]
