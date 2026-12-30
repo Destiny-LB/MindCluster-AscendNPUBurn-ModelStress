@@ -25,8 +25,9 @@ def resize_experts(torch, gate_up, down, width):
     return gate_up.requires_grad_(), down.requires_grad_()
 
 
-def init_moe(index):
-    torch, tn, device, bf, env = init_npu(index, REQUIRED)
+def init_moe(index, *, fused_attention=True):
+    ops = [op for op in REQUIRED if fused_attention or op != 'npu_fusion_attention']
+    torch, tn, device, bf, env = init_npu(index, ops)
 
     def gm(x, w, groups, kind=0):
         return tn.npu_grouped_matmul([x], [w], group_list=groups, split_item=3,

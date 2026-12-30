@@ -47,7 +47,8 @@ def inputs(spec, model):
 
 def fingerprint(tensor):
     import torch
-    raw = tensor.detach().contiguous().view(torch.uint8).reshape(-1)
+    # Cross entropy is a scalar. Flatten before reinterpreting element widths.
+    raw = tensor.detach().contiguous().reshape(-1).view(torch.uint8)
     h = hashlib.sha256()
     for chunk in raw.split(16 * 1024**2):
         h.update(chunk.cpu().numpy())

@@ -3,30 +3,59 @@ import argparse
 import itertools
 import json
 import sys
+import time
 import traceback
 
 from .cases import SUITES, dimensions, expand, load_suite, schedule
 from .digests import DigestWriter
 from .execution import prepare, run_case
-from .models import MODELS
+from .models import BLOCK_MODELS, MODELS, TRAINING_MODELS
 from .report import Report, now
+
+
+def select_models(p, args):
+    """Keep legacy commands reproducible without mixing different training boundaries."""
+    names = args.model
+    if names and 'all' in names and len(names) != 1:
+        p.error('Use --model all alone')
+    if names and len(set(names)) != len(names):
+        p.error('Duplicate model')
+    if args.workload is None:
+        legacy = args.suite or (names and any(n in BLOCK_MODELS for n in names))
+        args.workload = 'block' if legacy else 'comprehensive'
+    block = args.workload == 'block'
+    if args.suite and not block:
+        p.error('Saved suites require --workload block')
+    if names == ['all']:
+        names = list(BLOCK_MODELS if block else TRAINING_MODELS)
+    elif not names:
+        names = ['simplified_qwen3' if block else 'dense']
+    incompatible = TRAINING_MODELS if block else BLOCK_MODELS
+    if any(n in incompatible for n in names):
+        p.error('Select models from a single workload. Use --list-models to see the available groups.')
+    args.models = names
+    args.model = names[0] if len(names) == 1 else 'multi'
 
 
 def parse(argv=None):
     p = argparse.ArgumentParser(
-        description='Single-NPU model stress testing for silent data corruption',
+        description='Offline training SDC screening on one NPU (fixed weights, full backward)',
+        allow_abbrev=False,
         epilog='Offline comparison: main.py --compare --reference DIR --target DIR [DIR ...]')
-    p.add_argument('--model', nargs='+', choices=[*sorted(MODELS), 'all'], default=['simplified_qwen3'])
-    p.add_argument('--list-models', action='store_true', help='List registered models and exit')
+    p.add_argument('--workload', choices=('comprehensive', 'block'),
+                   help='Default: comprehensive (tokens to loss). Legacy suites select block replay.')
+    p.add_argument('--model', nargs='+', choices=[*MODELS, 'all'],
+                   help='Default dense. all selects all models within the chosen workload.')
+    p.add_argument('--list-models', action='store_true', help='List models in the selected workload and exit')
     p.add_argument('--suite', choices=SUITES, help='Run a saved suite once unless --duration is set')
     p.add_argument('--round', type=int, help='Select one rotation round (1-based)')
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--check-env', action='store_true')
     modes.add_argument('--smoke', action='store_true', help='3 measured steps per selected case')
-    modes.add_argument('--list-cases', action='store_true', help='Print one schedule as JSON without a device')
+    p.add_argument('--list-cases', action='store_true', help='Print one schedule as JSON without a device')
     p.add_argument('--device', type=int, default=0, help='Container logical index')
     p.add_argument('--label', default='', help='Optional host/card label for reporting')
-    p.add_argument('--duration', type=int, help='Total measured seconds across all models (manual default 3600)')
+    p.add_argument('--duration', type=int, help='Total measured seconds, otherwise one pass (manual block: 3600)')
     p.add_argument('--case-duration', type=int, help='Seconds per case (30 for saved suites, 60 for manual runs)')
     p.add_argument('--seq-length', type=int, nargs='+')
     p.add_argument('--seed', type=int, nargs='+')
@@ -38,15 +67,10 @@ def parse(argv=None):
     p.add_argument('--no-digest', action='store_true', help='Skip digest collection for self-check only')
     p.add_argument('--output', default='results')
     args = p.parse_args(argv)
+    select_models(p, args)
     if args.list_models:
-        print('\n'.join(sorted(MODELS)))
+        print('\n'.join(BLOCK_MODELS if args.workload == 'block' else TRAINING_MODELS))
         p.exit()
-    if 'all' in args.model and args.model != ['all']:
-        p.error('Use --model all alone')
-    if len(set(args.model)) != len(args.model):
-        p.error('Duplicate model')
-    args.models = list(MODELS) if args.model == ['all'] else args.model
-    args.model = args.models[0] if len(args.models) == 1 else 'multi'
     if args.device < 0:
         p.error('Device index must be nonnegative')
     if args.case_duration is None:
@@ -64,7 +88,7 @@ def parse(argv=None):
                 MODELS[args.model], args.seq_length, args.seed, smoke=args.smoke)
         except ValueError as exc:
             p.error(str(exc))
-    if not args.suite and args.duration is None:
+    if args.workload == 'block' and not args.suite and args.duration is None:
         args.duration = 3600
     libraries = {}
     for name in args.models:
@@ -79,6 +103,8 @@ def parse(argv=None):
         except ValueError as exc:
             p.error('%s: %s' % (name, exc))
     args.plan = schedule(libraries, args.round)
+    if args.workload == 'comprehensive':
+        args.training = {n: TRAINING_MODELS[n].describe() for n in args.models if n in TRAINING_MODELS}
     if args.list_cases:
         print(json.dumps([job.describe() for job in args.plan], indent=2))
         p.exit()
@@ -129,7 +155,12 @@ def run_plan(report):
             return status
     if info['skipped_cases']:
         return 'UNSTABLE_REFERENCE'
-    return 'MISMATCH' if info['total_errors'] else 'PASS'
+    if info['total_errors']:
+        return 'MISMATCH'
+    if args.workload == 'comprehensive' and info['cases'] < len(args.plan):
+        report.event('PARTIAL_PLAN', remaining=len(args.plan) - info['cases'])
+        return 'PARTIAL'
+    return 'PASS'
 
 
 def main():
@@ -139,6 +170,7 @@ def main():
     args = parse()
     keys = {m: MODELS[m].KEYS for m in args.models}
     report = Report(args, keys[args.model] if len(keys) == 1 else keys)
+    started = time.monotonic()
     try:
         status = execute(report)
     except KeyboardInterrupt:
@@ -148,9 +180,9 @@ def main():
         trace = traceback.format_exc()
         (report.dir / 'error.log').write_text(trace, encoding='utf-8')
         print(trace, file=sys.stderr)
-    report.info.update(status=status, end=now())
+    report.info.update(status=status, end=now(), wall_s=time.monotonic() - started)
     report.event('END', status=status, errors=report.info['errors'],
                  reference_errors=report.info['reference_errors'], skipped_cases=report.info['skipped_cases'],
                  total_errors=report.info['total_errors'])
-    return {'ENV_OK': 0, 'PASS': 0, 'MISMATCH': 2, 'UNSTABLE_REFERENCE': 3,
+    return {'ENV_OK': 0, 'PASS': 0, 'MISMATCH': 2, 'UNSTABLE_REFERENCE': 3, 'PARTIAL': 3,
             'INTERRUPTED': 130}.get(status, 1)

@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from sdc_lab import cases, execution, runner
-from sdc_lab.models import MODELS
+from sdc_lab.models import BLOCK_MODELS as MODELS
 from sdc_lab.report import counters
 
 DENSE = 'simplified_dense'
@@ -144,7 +144,7 @@ class LibraryTests(unittest.TestCase):
                     self.assertEqual(len(design), len(rows) - int(name == DS3))
                     triples.update(r[:3] for r in design)
                 self.assertEqual(triples, set(itertools.product(*levels[:3])))
-        args = runner.parse(['--expert-width', '767', '769', '--seq-length', '512', '--seed', '2123'])
+        args = runner.parse(['--model', QWEN, '--expert-width', '767', '769', '--seq-length', '512', '--seed', '2123'])
         self.assertEqual([job.describe()['expert_width'] for job in args.plan], [767, 769])
 
     def test_reject_conflicts(self):

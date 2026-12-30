@@ -2,11 +2,11 @@
 
 [GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。可从任一仓库获取代码。复现实验时核对提交哈希，代码变更提交到 GitHub。本项目独立运行，唯一入口为 `main.py`。保留目标机已有的项目和运行环境。
 
-你是目标机上的执行 Agent。用户要在已有的昇腾 PyTorch 容器内，用指定的 Ascend 910B2C 故障卡运行单卡模型级自比较。请直接执行用户委托的阶段，保存证据，给出简短中文结论。不要只复述本文。用户指定的卡、容器、时长和停止条件优先。
+你是目标机上的执行 Agent。用户委托单卡模型级自比较时，在已有的昇腾 PyTorch 容器内使用指定设备。请直接执行用户委托的阶段，保存证据，给出简短中文结论。不要只复述本文。用户指定的卡、容器、时长和停止条件优先。
 
 ## 先定位代码
 
-可选模型为 `simplified_dense`（全连接 Transformer）、`simplified_ds3`（DeepSeek-V3）和 `simplified_qwen3`。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
+默认入口为配置 B 的端到端综合压测，模型为 `dense`、`mla_moe` 和 `hybrid_moe`。原 `simplified_*` 模型和 `--suite` 属于兼容的 Block 回放。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
 
 ## 先确定容器和卡
 
@@ -23,7 +23,7 @@ docker cp sdc_lab "$C:$WORK/sdc_lab"
 docker cp cases "$C:$WORK/cases"
 ```
 
-在容器内进入含 main.py 的目录，加载已有 CANN 环境。无需联网、安装包或下载权重。不要改驱动、改镜像、注入故障或修改比较规则。用例库在 910B4 上做过前反向自比较验证，910B2C 的兼容性以本次实测为准。
+在容器内进入含 main.py 的目录，加载已有 CANN 环境。无需联网、安装包或下载权重。不要改驱动、改镜像、注入故障或修改比较规则。旧版 Block 用例库在 910B4 上做过前反向自比较验证。不能将旧结果作为新版综合压测或其他卡型的验证结果。
 
 ## 横向比较任务
 
@@ -37,7 +37,21 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 - 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
 
-## 运行模型压测
+## 运行综合压测
+
+综合压测是当前默认工作负载。确认容器逻辑编号 D 和物理卡标记 P，按委托选择模型。默认 `dense`，`--model all` 表示三类端到端模型。下例展示全模型冒烟。
+
+```bash
+probe=("${PY:-python3}" -u main.py --workload comprehensive --model all --device "${D:?}" --label "physical-${P:?}" --output "${RESULTS:-./results}")
+"${probe[@]}" --smoke --list-cases
+"${probe[@]}" --check-env
+```
+
+仅在已委托冒烟且环境检查通过后执行 `"${probe[@]}" --smoke`。默认全部 3 组共测量 9 步，检查点数依次为 36、53、90。按实际计划核对组数、步数和每个模型的状态。查看 `args.training` 中的结构与精度，核对 `READY` 的参考损失、参数量与参考字节数，以及 `CASE_DONE` 的吞吐。不得把 CPU 小图或环境检查通过当作实机通过。
+
+用户委托正式压测时先核对 `"${probe[@]}" --list-cases`，按要求配置时长，冒烟通过后再运行正式计划。默认三模型 6 组，每组 60 秒，有效时长合计约 6 分钟。总预算不足时 `PARTIAL`（3）表示尚未测齐全部计划，需列出未执行的组。保留原始报告，沿用下方异常处理和交付规则。
+
+## 运行旧版 Block 回放
 
 在容器内的 Bash 中设定逻辑编号 D、物理卡标记 P、Python 解释器 PY。记录每次命令、Report 路径、退出码和最终状态。一张卡上顺序执行，使用同一个入口调度多个模型。不得并发占用同一张卡。
 
@@ -48,7 +62,7 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 ```bash
 export OMP_NUM_THREADS=2
 models=(all)
-selection=(--suite coverage)
+selection=(--workload block --suite coverage)
 probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --label "physical-${P:?}" --output "${RESULTS:-./results}")
 "${probe[@]}" "${selection[@]}" --list-cases
 "${probe[@]}" "${selection[@]}" --check-env
@@ -68,7 +82,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 "${probe[@]}" "${selection[@]}"
 ```
 
-手动模式将 selection 换成手动参数。原单模型矩阵例为 `selection=(--seq-length 128 512 2048 4096 --seed 2123 2124)`。按上文检查环境、冒烟。手动正式压测默认总时长 3600 秒，每组 60 秒。Dense 可传 --ffn-width，MoE 可传 --experts、--topk、--expert-width，取值见 README。每次修改 models 后重新构造 probe。
+旧版手动模式将 selection 换成带 `--workload block` 的手动参数。原单模型矩阵例为 `selection=(--workload block --seq-length 128 512 2048 4096 --seed 2123 2124)`。按上文检查环境、冒烟。手动正式压测默认总时长 3600 秒，每组 60 秒。Dense 可传 --ffn-width，MoE 可传 --experts、--topk、--expert-width，取值见 README。每次修改 models 后重新构造 probe。
 
 有效测量时间不含初始化、参考建立和首次测量异常的取证时间。日志时间用 UTC。每组只在首次测量异常时详细取证，之后继续逐步全量比较并累计统计，不追加复算。用户要求首错即停时加 `--stop-on-error`。若超时、被中断或仍显示 RUNNING，按未完成处理。
 

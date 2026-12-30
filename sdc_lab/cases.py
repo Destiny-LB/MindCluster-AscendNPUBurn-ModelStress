@@ -20,7 +20,8 @@ class ModelCase:
 
 def dimensions(spec, lengths=None, seeds=None, *, smoke=False):
     lengths = lengths if lengths is not None else ([spec.SMOKE_LENGTH] if smoke else spec.LENGTHS)
-    seeds = seeds if seeds is not None else ([2123] if smoke else [2123, 2124])
+    if seeds is None:
+        seeds = [getattr(spec, 'SMOKE_SEED', 2123)] if smoke else getattr(spec, 'SEEDS', (2123, 2124))
     if not lengths or not seeds:
         raise ValueError('Empty model case list')
     allowed = (*spec.LENGTHS, *getattr(spec, 'EXTRA_LENGTHS', ()))

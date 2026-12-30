@@ -8,7 +8,7 @@ import re
 import sys
 
 from .cases import SUITES, _unique_keys
-from .models import MODELS
+from .models import MODELS, TRAINING_MODELS
 
 
 def require(ok, message):
@@ -64,6 +64,16 @@ class Snapshot:
         require(isinstance(plan, list) and plan and len(plan) == summary['planned_cases'], 'Invalid plan')
         self.plan = Counter(identity(job) for job in plan)
         require(set(summary['args']['models']) == {job['model'] for job in plan}, 'Model list differs from plan')
+        # Old block reports predate workload metadata. A training report must
+        # identify the exact architecture, including its checkpoint layout.
+        names = set(summary['args']['models'])
+        training = names.intersection(TRAINING_MODELS)
+        workload = summary['args'].get('workload', 'block')
+        require(workload == ('comprehensive' if training else 'block'), 'Wrong workload')
+        if training:
+            require(training == names and self.suite is None, 'Mixed training and block workloads')
+            require(summary['args'].get('training') == {n: TRAINING_MODELS[n].describe() for n in names},
+                    'Training configuration does not match model definitions')
         n = summary['cases']
         require(type(n) is int and n >= len(plan) and n == meta['cases'] and summary['steps'] >= n,
                 'Incomplete run or missing digests')
@@ -86,6 +96,12 @@ class Snapshot:
                 for key, tensor in row['outputs'].items():
                     dtype = 'torch.float32' if key in fp32 else 'torch.bfloat16'
                     require(tensor['dtype'] == dtype, 'Unexpected checkpoint dtype: ' + key)
+                if training:
+                    require(row['outputs']['loss']['shape'] == [], 'Loss must be scalar')
+                    for key in ('token_ids', 'labels'):
+                        entry = row['inputs'][key]
+                        require(entry['dtype'] == 'torch.int64' and entry['shape'] == [job['tokens']],
+                                'Invalid training input: ' + key)
                 self.rows[identity(job)].append(row)
         require(len(seen) == n, 'Incomplete digest file')
         self.counts = Counter({key: len(rows) for key, rows in self.rows.items()})

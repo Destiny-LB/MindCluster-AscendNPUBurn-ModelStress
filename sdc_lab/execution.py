@@ -61,9 +61,11 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     info = report.info
     stats = info['by_model'][report.context['model']]
     report.event('INIT')
+    setup_start = time.monotonic()
     model = spec.Model(t, seed, **case.params)
     model.run()
     gold, pair = establish_reference(spec, model, report)
+    setup_s = time.monotonic() - setup_start
     if gold is None:
         info['skipped_cases'] += 1
         stats['skipped_cases'] += 1
@@ -73,7 +75,12 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         return 'MISMATCH'
     if report.digests is not None:
         report.digests.start(spec, model, gold, pair, report.context)
-    report.event('READY', reference_runs=2 if pair == 'AB' else 3, pair=pair)
+    metadata = {}
+    if hasattr(spec, 'blocks'):
+        metadata = dict(parameters=sum(w.numel() for w in model.weights),
+                        reference_bytes=sum(v.numel() * v.element_size() for v in gold.values()),
+                        loss=gold['loss'].item(), blocks=len(spec.blocks))
+    report.event('READY', reference_runs=2 if pair == 'AB' else 3, pair=pair, setup_s=setup_s, **metadata)
     prev = info['measured_s']
     model_prev = stats['measured_s']
     start = time.monotonic()
@@ -99,7 +106,8 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
                 pause = time.monotonic()
                 info['measured_s'] = prev + (pause - start)
                 stats['measured_s'] = model_prev + (pause - start)
-                report.event('MISMATCH', keys=hits, case_step=steps)
+                report.event('MISMATCH', keys=hits, case_step=steps, case_elapsed_s=pause - start,
+                             measured_s=info['measured_s'])
                 report.event('DETAIL', case_step=steps, differences=[
                     mismatch_details(spec, k, gold[k], values[k]) for k in hits])
                 if stop_on_error:
@@ -120,10 +128,13 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
             tick = time.monotonic()
     info['cases'] += 1
     stats['cases'] += 1
+    rates = {}
+    if metadata and elapsed > 0:
+        rates = dict(tokens_per_s=t * steps / elapsed, blocks_per_s=metadata['blocks'] * steps / elapsed)
     report.event('CASE_DONE', case_steps=steps, case_reference_errors=int(pair != 'AB'),
                  case_errors=case_errors, case_error_rate=case_errors / steps, max_error_streak=max_streak,
                  checkpoint_errors=dict(checkpoint_errors),
                  error_signatures=[dict(keys=list(keys), count=n) for keys, n in signatures.most_common()],
                  elapsed_s=round(elapsed, 3),
-                 ms_per_step=round(1000 * elapsed / steps, 3), errors=info['errors'])
+                 ms_per_step=round(1000 * elapsed / steps, 3), errors=info['errors'], **rates)
     return None

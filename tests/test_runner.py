@@ -31,7 +31,7 @@ class Example:
 
 class RunnerTests(unittest.TestCase):
     def test_qwen_defaults(self):
-        args = runner.parse([])
+        args = runner.parse(['--workload', 'block'])
         spec = runner.MODELS[args.model]
         self.assertEqual(args.model, 'simplified_qwen3')
         self.assertEqual(args.seq_length, [128, 512, 2048, 4096])
