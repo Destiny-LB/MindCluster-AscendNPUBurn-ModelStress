@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Fault Lab · 模型级 SDC 实验</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#182739;color:#102237;font:600 22px/1.35 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+section{background:#f5f6f2;margin:12px auto;max-width:1440px;padding:28px 40px;display:flex;flex-direction:column;gap:18px}
+header,footer,h1,aside{display:flex;justify-content:space-between;align-items:center;gap:14px}
+header{color:#12485b;font-size:26px}
+strong{background:#123953;color:white;padding:5px 18px;border-radius:6px;white-space:nowrap}
+aside div{background:#e2ebee;flex:1;padding:10px 22px;border-left:7px solid #076b74;border-radius:5px}
+b{display:block;font-size:40px;line-height:1.2}
+.alert{background:#ffe3d7;color:#922700;border-color:#bd3200}
+main{flex:1}
+h1{font-size:32px;margin:0 0 12px}
+small{font-size:21px}
+table{border-collapse:collapse;width:100%;text-align:center;font-size:23px}
+td,th{padding:10px 9px;overflow-wrap:anywhere;line-height:1.2}
+th{background:#123953;color:white}
+td{border-bottom:2px solid #bdcbd0}
+tr:nth-child(even){background:#e3ebee}
+td:first-child,th:first-child{text-align:left;padding-left:16px}
+p{margin:16px 0 0;color:#26495d}
+footer{border-top:2px solid #a1b9bf;padding-top:12px;font-size:20px}
+select{font:inherit;width:145px;color:#123953;background:#fff;padding:5px}
+a{display:inline-block;text-decoration:none;color:#11374b;background:#d5e3e8;margin-left:10px;padding:7px 14px;border-radius:6px}
+a:hover,a:focus{color:white;background:#11576c}
+@media screen{
+ .deck section{position:absolute;top:50%;left:50%;width:1440px;min-height:810px;margin:0;transform:translate(-50%,-50%) scale(var(--zoom));display:none}
+ .deck section.active{display:flex}
+ .deck{overflow:hidden}
+}
+@media print{section{break-after:page}section:last-child{break-after:auto}}
+</style>
+<body>
+<!-- pages -->
+<script>
+const slides = [...document.querySelectorAll('section')];
+let current = 0;
+function show(){
+  const n = slides.findIndex(s => '#'+s.id === location.hash);
+  current = Math.max(0,n);
+  slides.forEach((s,i)=>s.classList.toggle('active',i===current));
+  const page = slides[current];
+  page.style.setProperty('--zoom',Math.min(innerWidth/page.offsetWidth,innerHeight/page.offsetHeight));
+}
+document.body.classList.add('deck');
+addEventListener('resize',show);
+addEventListener('hashchange',show);
+addEventListener('change',e=>{
+  if(e.target.tagName==='SELECT' && e.target.value){
+    location.hash=e.target.value;
+    e.target.selectedIndex=0;
+    e.target.blur();
+  }
+});
+addEventListener('keydown',e=>{
+  if(e.target.tagName==='SELECT')return;
+  const to = {ArrowLeft:current-1, ArrowRight:current+1, Home:0, End:slides.length-1, PageDown:current+1, PageUp:current-1};
+  if (slides[to[e.key]]) {e.preventDefault();location.hash=slides[to[e.key]].id}
+});
+show();
+</script>
+</body>
+</html>

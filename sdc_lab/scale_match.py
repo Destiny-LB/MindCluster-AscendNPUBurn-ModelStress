@@ -28,7 +28,7 @@ def tune(target, measure, start, cap):
     return best['width'], trials
 
 
-def report(root):
+def validated_rows(root):
     from .scale_analysis import collect, distribution, timing
     # Validate all four main rounds before pairing any supplementary data.
     list(collect(root))
@@ -75,10 +75,15 @@ def report(root):
                 bad |= bool(hits)
                 stats, _ = distribution(a)
                 ms = timing(a['product_ms'])
-                table.append(dict(tag=tag, model=m, target=length, target_ms=target, width=w,
+                table.append((a, dict(tag=tag, model=m, target=length, target_ms=target, width=w,
                                   product_ms=ms, ratio=ms/target, within_10pct=.9<=ms/target<=1.1,
-                                  steps=n, errors=len(hits), first_ms=a['first_seen_ms'], **stats))
+                                  steps=n, errors=len(hits), first_ms=a['first_seen_ms'], **stats)))
         require(extra['status']==('MISMATCH' if bad else 'PASS'), 'Status mismatch')
+    return table
+
+
+def report(root):
+    table = [stats for _, stats in validated_rows(root)]
     export(root/'match'/'summary.csv', table)
     print(len(table), sum(x['steps'] for x in table), sum(x['errors'] for x in table))
 
