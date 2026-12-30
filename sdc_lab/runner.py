@@ -5,7 +5,7 @@ import json
 import sys
 import traceback
 
-from .cases import SUITES, dimensions, expand, load_suite, schedule
+from .cases import SUITES, dimensions, expand, load_suite, schedule, spec_for
 from .digests import DigestWriter
 from .execution import prepare, run_case
 from .models import MODELS
@@ -22,7 +22,7 @@ def parse(argv=None):
     p.add_argument('--round', type=int, help='Select one rotation round (1-based)')
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--check-env', action='store_true')
-    modes.add_argument('--smoke', action='store_true', help='3 measured steps per selected case')
+    modes.add_argument('--smoke', action='store_true', help='3 measured steps or 3 full FFN windows per case')
     modes.add_argument('--list-cases', action='store_true', help='Print one schedule as JSON without a device')
     p.add_argument('--device', type=int, default=0, help='Container logical index')
     p.add_argument('--label', default='', help='Optional host/card label for reporting')
@@ -30,6 +30,11 @@ def parse(argv=None):
     p.add_argument('--case-duration', type=int, help='Seconds per case (30 for saved suites, 60 for manual runs)')
     p.add_argument('--seq-length', type=int, nargs='+')
     p.add_argument('--seed', type=int, nargs='+')
+    p.add_argument('--path', choices=['ffn'], help='Dense FFN forward only')
+    p.add_argument('--hidden', type=int, nargs='+')
+    p.add_argument('--precision', nargs='+', help='FFN storage type: fp16, bf16 or fp32')
+    p.add_argument('--profile', nargs='+', help='FFN Gate/Up weights: unit or scaled')
+    p.add_argument('--window', type=int, nargs='+', help='Consecutive FFN projections')
     p.add_argument('--ffn-width', type=int, nargs='+', help='Dense FFN widths')
     p.add_argument('--attention', nargs='+', help='Dense attention: mha, mqa or explicit')
     p.add_argument('--norm', nargs='+', help='Dense normalization: rmsnorm or layernorm')
@@ -61,14 +66,16 @@ def parse(argv=None):
     if args.round is not None and args.suite != 'rotation':
         p.error('--round requires --suite rotation')
     keys = ('ffn_width', 'attention', 'norm', 'experts', 'topk', 'expert_width',
-            'q_rank', 'kv_rank', 'shared_width')
+            'q_rank', 'kv_rank', 'shared_width', 'hidden', 'precision', 'profile', 'window')
     params = {k: getattr(args, k) for k in keys if getattr(args, k) is not None}
+    if args.path:
+        params['path'] = [args.path]
     if args.suite and (args.seq_length or args.seed or params):
         p.error('Saved suites cannot be combined with manual model parameters')
     if not args.suite and len(args.models) == 1:
         try:
             args.seq_length, args.seed = dimensions(
-                MODELS[args.model], args.seq_length, args.seed, smoke=args.smoke)
+                spec_for(MODELS[args.model], args.path), args.seq_length, args.seed, smoke=args.smoke)
         except ValueError as exc:
             p.error(str(exc))
     if not args.suite and args.duration is None:
@@ -80,7 +87,8 @@ def parse(argv=None):
             if args.suite:
                 libraries[name] = load_suite(name, spec, args.suite)
             else:
-                libraries[name] = [expand(spec, args.seq_length, args.seed, smoke=args.smoke, **params)]
+                variant = spec_for(spec, args.path)
+                libraries[name] = [expand(variant, args.seq_length, args.seed, smoke=args.smoke, **params)]
             if args.round is not None and not 1 <= args.round <= len(libraries[name]):
                 raise ValueError('Round must be between 1 and %d' % len(libraries[name]))
         except ValueError as exc:
@@ -93,10 +101,12 @@ def parse(argv=None):
 
 
 def execute(report):
-    args, info = report.args, report.info
-    for name in args.models:
+    args = report.args
+    for name, path in dict.fromkeys((j.model, j.case.params.get('path')) for j in args.plan):
         report.context = dict(model=name)
-        prepare(MODELS[name], args.device, report)
+        if path:
+            report.context['path'] = path
+        prepare(spec_for(MODELS[name], path), args.device, report)
     if args.check_env:
         return 'ENV_OK'
     if args.no_digest:
@@ -121,7 +131,8 @@ def run_plan(report):
                 break
             seconds = min(seconds, left)
         report.context = dict(job.describe(), cycle=i // len(args.plan) + 1, case=i + 1)
-        status = run_case(MODELS[job.model], job.case, report, seconds=seconds,
+        spec = spec_for(MODELS[job.model], job.case.params.get('path'))
+        status = run_case(spec, job.case, report, seconds=seconds,
                           smoke=args.smoke, stop_on_error=args.stop_on_error)
         if report.digests is not None:
             report.digests.finish()
@@ -144,7 +155,11 @@ def main():
         from .offline import main as compare_main
         return compare_main(sys.argv[1:])
     args = parse()
-    keys = {m: MODELS[m].KEYS for m in args.models}
+    keys = {}
+    for name in args.models:
+        variants = {j.case.params.get('path', 'block'): spec_for(MODELS[name], j.case.params.get('path')).KEYS
+                    for j in args.plan if j.model == name}
+        keys[name] = next(iter(variants.values())) if len(variants) == 1 else variants
     report = Report(args, keys[args.model] if len(keys) == 1 else keys)
     try:
         status = execute(report)

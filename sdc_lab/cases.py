@@ -18,6 +18,14 @@ class ModelCase:
         return dict(tokens=self.tokens, seed=self.seed, **self.params)
 
 
+def spec_for(spec, path=None):
+    if path is None:
+        return spec
+    if not isinstance(path, str) or path not in getattr(spec, 'PATHS', {}):
+        raise ValueError('Unsupported model path: %r' % path)
+    return spec.PATHS[path]
+
+
 def dimensions(spec, lengths=None, seeds=None, *, smoke=False):
     lengths = lengths if lengths is not None else ([spec.SMOKE_LENGTH] if smoke else spec.LENGTHS)
     seeds = seeds if seeds is not None else ([2123] if smoke else [2123, 2124])
@@ -43,8 +51,12 @@ def expand(spec, lengths=None, seeds=None, *, smoke=False, **params):
         if not values or any(type(v) is not type(default) or v not in allowed for v in values):
             raise ValueError('%s must be one of %s' % (key, list(allowed)))
         choices.append(values)
-    return [ModelCase(t, s, dict(zip(schema, values)))
+    rows = [ModelCase(t, s, dict(zip(schema, values)))
             for t, s, *values in itertools.product(lengths, seeds, *choices)]
+    if hasattr(spec, 'validate'):
+        for row in rows:
+            spec.validate(row.tokens, row.params)
+    return rows
 
 
 def _unique_keys(pairs):
@@ -68,18 +80,21 @@ def load_suite(name, spec, suite, root=LIBRARY):
         rounds = data['rounds']
         if not isinstance(rounds, list) or not rounds or (suite != 'rotation' and len(rounds) != 1):
             raise ValueError('Expected one round or a nonempty rotation')
-        schema = getattr(spec, 'PARAMETERS', {})
-        required = {'tokens', 'seed', *schema}
         result = []
         for number, rows in enumerate(rounds, 1):
             if not isinstance(rows, list) or not rows:
                 raise ValueError('Empty or invalid round %d' % number)
             cases, seen = [], set()
             for index, row in enumerate(rows, 1):
-                if not isinstance(row, dict) or set(row) != required:
+                if not isinstance(row, dict):
+                    raise ValueError('Expected a case object')
+                variant = spec_for(spec, row.get('path'))
+                schema = variant.PARAMETERS
+                required = {'tokens', 'seed', *schema}
+                if set(row) != required:
                     raise ValueError('Round %d case %d needs %s' % (number, index, sorted(required)))
                 params = {k: [row[k]] for k in schema}
-                case, = expand(spec, [row['tokens']], [row['seed']], **params)
+                case, = expand(variant, [row['tokens']], [row['seed']], **params)
                 identity = tuple(sorted(row.items()))
                 if identity in seen:
                     raise ValueError('Duplicate case in round %d at index %d' % (number, index))

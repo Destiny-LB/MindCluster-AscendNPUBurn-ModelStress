@@ -41,8 +41,8 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 
 在容器内的 Bash 中设定逻辑编号 D、物理卡标记 P、Python 解释器 PY。记录每次命令、Report 路径、退出码和最终状态。一张卡上顺序执行，使用同一个入口调度多个模型。不得并发占用同一张卡。
 
-- 使用 `--model all` 时，`baseline`、`coverage` 及 `rotation` 每轮的第 1、2、3、5、6、8 组是历史异常配置，完整参数见 README。未指定套件且要求复测历史配置时，使用 `selection=(--suite baseline)`。前八组还包含两组常规对照，默认继续完成受托计划。按实际完成情况报告各组参数、测量步数、异常步数和首错检查点，注明跳过或截短的组。
-- 用户指定覆盖测试时使用 `coverage`，原始矩阵用 `baseline`，分轮巡检用 `rotation`。只要求原有手动压测时沿用下方手动模式。基准数据仅来自 910B4，目标机必须先验证。
+- 使用 `--model all` 时，`baseline`、`coverage` 及 `rotation` 每轮的第 1、2、3、5、6、8 组是历史异常配置，完整参数见 README。未指定套件且要求复测历史配置时，使用 `selection=(--suite baseline)`。前八组还包含两组 Dense 用例，默认继续完成受托计划。按实际完成情况报告各组参数、测量步数、异常步数和首错检查点，注明跳过或截短的组。
+- 用户指定覆盖测试时使用 `coverage`，综合筛查用 `--model all --suite baseline`，分轮巡检用 `rotation`。只要求原有手动压测时沿用下方手动模式。基准数据仅来自 910B4，目标机必须先验证。
 - 以下示例展示三个模型的覆盖集。按委托范围设置 models 和 selection 数组。仅测一个模型时，例如 `models=(simplified_ds)`。全量轮换使用 `selection=(--suite rotation)`。指定轮次用 `selection=(--suite rotation --round 2)`。轮号仅支持 1、2、3。每轮都包含三个模型。跨进程巡检时记录已完成的轮号，按 1、2、3 循环显式指定。省略 `--round` 会执行全部三轮。
 - 运行指定套件时不要追加手动参数。如果缺少 cases 文件，先检查部署副本。不要通过删除套件参数或跳过不支持的配置获取 PASS。
 
@@ -61,7 +61,9 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 "${probe[@]}" "${selection[@]}" --smoke
 ```
 
-核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，逐模型核对 by_model。全模型 baseline、coverage 和完整 rotation 分别为 24、88、171 组。轮换每轮 57 组（Dense 13、Qwen 22、DS 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。检查点数 Dense 28、DS 46、Qwen 30。两个 MoE 模型均检查路由权重梯度 `d_prob` 与路由专家的 `d_swiglu`。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
+核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps 为计划中每组 3×window 之和（无 window 时按 1），逐模型核对 by_model。全模型 baseline、coverage 和完整 rotation 分别为 24、88、171 组。轮换每轮 57 组（Dense 13、Qwen 22、DS 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。全模型 baseline 冒烟 543 步（Dense 495、Qwen 和 DS 各 24）。完整 Block 检查点数 Dense 28、DS 46、Qwen 30。两个 MoE 模型均检查路由权重梯度 `d_prob` 与路由专家的 `d_swiglu`。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，完整 Block 其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
+
+全模型 baseline 第 4、10、16 组为 Dense 独立 FFN 前向，分别检查 FP16、BF16、FP32 的 gate_up、swiglu、out。每步对应一次 FFN，冒烟每组 3 个窗口。报告时分别列出 path、tokens、hidden、precision、profile、window、seed、case_steps、case_errors、首个差异及参考状态，勿合并计算 FFN 和完整 Block 的异常率。coverage、rotation 和省略套件的手动默认计划均不含连续 FFN。若两卡均 PASS，可用原有横向比较检查稳定差异。
 
 用户要求按用例库正式压测一遍时，冒烟通过后运行下列命令。`coverage` 默认每组 30 秒，全部 88 组有效测量 44 分钟（Dense 16 组，Qwen 和 DS 各 36 组）。`rotation` 默认每组 30 秒，全模型单轮有效测量 28 分 30 秒，完整三轮 85 分 30 秒。`baseline` 默认每组 30 秒，全部 24 组有效测量 12 分钟。只有用户另行指定单组时长时才追加 `--case-duration`。不要自动附加总时长。若明确指定总时长，追加 `--duration`，所有模型共享预算，可能截断最后一组或重复执行计划。核对实际完成的用例，不能将截短的测量描述为完整覆盖。
 
@@ -90,7 +92,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 
 - 代码提交、模型名、目标卡及物理到逻辑映射、容器、运行环境、阶段状态。
 - 实际有效时长、完成组数、跳过组数 skipped_cases、参考异常组次 reference_errors、测量步数 steps、测量异常迭代数 errors、异常总数 total_errors（参考异常组次加测量异常迭代数）。区分冒烟与正式压测。
-- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、Dense 的 FFN 宽度、attention 和 norm 或 MoE 的专家数、TopK 与路由专家宽度（expert_width）、DS 的 q_rank、kv_rank、shared_width、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
+- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、Dense 完整 Block 的 FFN 宽度、attention 和 norm 或 MoE 的专家数、TopK 与路由专家宽度（expert_width）、DS 的 q_rank、kv_rank、shared_width、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
 - 逐组读取 CASE_DONE 的 case_errors、case_error_rate、max_error_streak、checkpoint_errors 和 error_signatures。不要按 MISMATCH 日志条数计算异常步数，也不要把各检查点的次数相加作为异常步数。未完成时可用最近的 PROGRESS 报告阶段统计，注明采集时点。
 - 根据 error_signatures 中每组 keys 对应的 count 统计共现。DS 重点分开统计 `d_swiglu`、`d_gmm1`、`dW1` 的共现及各自独立出现次数，另列共享专家和 MLA 路径。按每个 CASE_DONE 的 case_errors 与 case_steps 计算异常比例。只用测量异常计算异常率，未测用例不计算。相同种子在两个模型上不代表同一组权重和输入。
 - 结果在宿主机的绝对路径。如受阻，附关键报错与仍缺的信息。

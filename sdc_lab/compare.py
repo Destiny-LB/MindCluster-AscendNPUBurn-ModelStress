@@ -7,15 +7,16 @@ def nonfinite_keys(keys, gold):
     return [k for k, ok in zip(keys, finite) if not ok]
 
 
-def differences(model, gold, values):
+def _flags(model, gold, values):
     import torch
     if gold.keys() != set(model.KEYS) or values.keys() != gold.keys():
         raise RuntimeError('Unexpected checkpoint set')
     fp32 = getattr(model, 'FP32', ())
+    common_dtype = model.output_dtype(gold) if hasattr(model, 'output_dtype') else torch.bfloat16
     diffs = []
     for key in model.KEYS:
         a, b = gold[key], values[key]
-        dtype = torch.float32 if key in fp32 else torch.bfloat16
+        dtype = torch.float32 if key in fp32 else common_dtype
         if a.shape != b.shape or a.dtype != dtype or b.dtype != dtype:
             raise RuntimeError('Unexpected shape/dtype at ' + key)
         if key in model.DW and dtype == torch.bfloat16:
@@ -26,8 +27,21 @@ def differences(model, gold, values):
             packed = torch.int64 if a.numel() % 4 == 0 else torch.int16
             a, b = a.contiguous().view(packed), b.contiguous().view(packed)
         diffs.append((a != b).any())
-    flags = torch.stack(diffs).int().cpu().tolist()
+    return diffs
+
+
+def differences(model, gold, values):
+    import torch
+    flags = torch.stack(_flags(model, gold, values)).int().cpu().tolist()
     return [key for key, hit in zip(model.KEYS, flags) if hit]
+
+
+def window_differences(model, gold, rows):
+    """Check every observation and read all flags with one host transfer."""
+    import torch
+    flags = [flag for row in rows for flag in _flags(model, gold, row)]
+    matrix = torch.stack(flags).reshape(len(rows), -1).int().cpu().tolist()
+    return [[k for k, hit in zip(model.KEYS, bits) if hit] for bits in matrix]
 
 
 def mismatch_details(model, key, ref, got):

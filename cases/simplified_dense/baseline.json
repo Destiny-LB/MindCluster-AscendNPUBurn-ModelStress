@@ -4,11 +4,11 @@
   "rounds": [
     [
       {"tokens": 128, "seed": 2123, "ffn_width": 6144, "attention": "mha", "norm": "rmsnorm"},
-      {"tokens": 128, "seed": 2124, "ffn_width": 6144, "attention": "mha", "norm": "rmsnorm"},
+      {"path": "ffn", "tokens": 1024, "seed": 2123, "hidden": 8192, "precision": "fp16", "profile": "unit", "window": 64},
       {"tokens": 512, "seed": 2123, "ffn_width": 6144, "attention": "mha", "norm": "rmsnorm"},
-      {"tokens": 512, "seed": 2124, "ffn_width": 6144, "attention": "mha", "norm": "rmsnorm"},
+      {"path": "ffn", "tokens": 1536, "seed": 2124, "hidden": 3072, "precision": "bf16", "profile": "unit", "window": 64},
       {"tokens": 2048, "seed": 2123, "ffn_width": 6144, "attention": "mha", "norm": "rmsnorm"},
-      {"tokens": 2048, "seed": 2124, "ffn_width": 6144, "attention": "mha", "norm": "rmsnorm"},
+      {"path": "ffn", "tokens": 2048, "seed": 2137, "hidden": 4096, "precision": "fp32", "profile": "unit", "window": 32},
       {"tokens": 4096, "seed": 2123, "ffn_width": 6144, "attention": "mha", "norm": "rmsnorm"},
       {"tokens": 4096, "seed": 2124, "ffn_width": 6144, "attention": "mha", "norm": "rmsnorm"}
     ]

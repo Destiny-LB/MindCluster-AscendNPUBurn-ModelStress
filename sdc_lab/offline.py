@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sys
 
-from .cases import SUITES, _unique_keys, expand
+from .cases import SUITES, _unique_keys, expand, spec_for
 from .models import MODELS
 
 
@@ -26,7 +26,7 @@ def read(path):
 
 def identity(job):
     """The slot records execution order, not case identity."""
-    spec = MODELS[job['model']]
+    spec = spec_for(MODELS[job['model']], job.get('path'))
     params = {'tokens', 'seed', *spec.PARAMETERS}
     require(set(job) == params | {'model', 'round', 'slot'}, 'Invalid plan fields')
     require(all(type(job[k]) is int and job[k] > 0 for k in ('round', 'slot')), 'Invalid plan position')
@@ -79,12 +79,14 @@ class Snapshot:
                 job = plan[pos]
                 require(row['run_id'] == self.run_id and row['pair'] == 'AB' and row['cycle'] == cycle + 1
                         and all(row[k] == v for k, v in job.items()), 'Digest does not match run and plan')
-                spec = MODELS[job['model']]
+                spec = spec_for(MODELS[job['model']], job.get('path'))
                 check_tensors(row['inputs'], [*spec.INPUTS, *('weight.' + k[1:] for k in spec.DW)])
                 check_tensors(row['outputs'], spec.KEYS)
                 fp32 = getattr(spec, 'FP32', ())
                 for key, tensor in row['outputs'].items():
                     dtype = 'torch.float32' if key in fp32 else 'torch.bfloat16'
+                    if hasattr(spec, 'DTYPES'):
+                        dtype = 'torch.' + spec.DTYPES[job['precision']]
                     require(tensor['dtype'] == dtype, 'Unexpected checkpoint dtype: ' + key)
                 self.rows[identity(job)].append(row)
         require(len(seen) == n, 'Incomplete digest file')

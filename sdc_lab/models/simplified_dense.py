@@ -1,6 +1,8 @@
 """Dense BF16 decoder. Fused MHA/MQA or explicit MHA with an ungrouped SwiGLU FFN."""
+from . import _dense_ffn
 from ._common import Checkpoints, init_npu, rms_norm_fp32
 
+PATHS = {'ffn': _dense_ffn}
 LENGTHS = (128, 512, 2048, 4096)
 EXTRA_LENGTHS = (127, 129, 511, 513, 2047, 2049)
 SMOKE_LENGTH = 512

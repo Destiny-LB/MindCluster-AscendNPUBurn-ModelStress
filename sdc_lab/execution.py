@@ -1,11 +1,12 @@
 """Prepare the selected NPU and execute a deterministic model case."""
 from collections import Counter
+from itertools import islice
 import os
 import platform
 import sys
 import time
 
-from .compare import differences, mismatch_details, nonfinite_keys
+from .compare import differences, mismatch_details, nonfinite_keys, window_differences
 
 
 def prepare(spec, device, report):
@@ -55,6 +56,34 @@ def establish_reference(spec, model, report):
     return gold, pair
 
 
+def checked_window(spec, model, gold, window, *, batch_size=8):
+    # Limit live post-processing activations without interrupting the projection burst.
+    stream = iter(model.run_window())
+    checked = 0
+    while checked < window:
+        count = min(batch_size, window - checked)
+        rows = list(islice(stream, count))
+        if len(rows) != count:
+            raise RuntimeError('Incomplete FFN window')
+        if checked + count == window and next(stream, None) is not None:
+            raise RuntimeError('Oversized FFN window')
+        hits = window_differences(spec, gold, rows)
+        for i in range(count):
+            checked += 1
+            yield rows[i], hits[i], checked == window
+            rows[i] = None
+
+
+def measurements(spec, model, gold, window):
+    while True:
+        if window == 1:
+            values = model.run()
+            yield values, differences(spec, gold, values), True
+            del values
+        else:
+            yield from checked_window(spec, model, gold, window)
+
+
 def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     """Return a case failure status, or None when the case budget was reached."""
     t, seed = case.tokens, case.seed
@@ -81,9 +110,8 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     steps = case_errors = streak = max_streak = 0
     checkpoint_errors = Counter()
     signatures = Counter()
-    while True:
-        values = model.run()
-        hits = differences(spec, gold, values)
+    window = case.params.get('window', 1)
+    for values, hits, end_of_window in measurements(spec, model, gold, window):
         steps += 1
         info['steps'] += 1
         stats['steps'] += 1
@@ -108,10 +136,12 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         else:
             streak = 0
         del values
+        if not end_of_window:
+            continue
         elapsed = time.monotonic() - start
         info['measured_s'] = prev + elapsed
         stats['measured_s'] = model_prev + elapsed
-        if (steps >= 3 if smoke else elapsed >= seconds):
+        if (steps >= 3 * window if smoke else elapsed >= seconds):
             break
         if time.monotonic() - tick >= 15:
             report.event('PROGRESS', case_step=steps, elapsed_s=round(elapsed, 2), errors=info['errors'],
