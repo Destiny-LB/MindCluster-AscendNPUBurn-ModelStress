@@ -40,6 +40,7 @@ class OfflineTests(unittest.TestCase):
                 for i, (seed, r) in enumerate(zip(seeds, rounds), 1)]
         uid = uuid.uuid4().hex
         summary = dict(run_id=uid, status=status, args=dict(models=[model], suite=suite, label=name),
+                       checkpoints={model: {'block': spec.KEYS}},
                        steps=repeat * len(plan) * 3, cases=repeat * len(plan), planned_cases=len(plan),
                        errors=0, total_errors=0, reference_errors=0, skipped_cases=0,
                        env=dict(device_name=device, arch='aarch64', python='3.11', torch='t', torch_npu='n'),
@@ -95,6 +96,59 @@ class OfflineTests(unittest.TestCase):
         result = offline.evaluate(self.ref, [target])
         self.assertEqual(result['status'], 'INCONCLUSIVE')
         self.assertIn('router_scores', result['targets'][0]['error'])
+
+    def test_label_must_be_present_but_may_be_empty(self):
+        target = self.report('other')
+        path = target / 'summary.json'
+        summary = offline.read(path)
+        summary['args']['label'] = ''
+        write(path, summary)
+        self.assertEqual(offline.evaluate(self.ref, [target])['status'], 'PASS')
+        for value in (None, 7, False):
+            summary['args']['label'] = value
+            write(path, summary)
+            self.assertRaisesRegex(ValueError, 'label', offline.Snapshot, target)
+        del summary['args']['label']
+        write(path, summary)
+        self.assertEqual(offline.evaluate(target, [self.ref])['status'], 'INCONCLUSIVE')
+        result = offline.evaluate(self.ref, [target])
+        self.assertEqual(result['status'], 'INCONCLUSIVE')
+        self.assertIn('label', result['targets'][0]['error'])
+
+    def test_unknown_versions_cannot_match(self):
+        other = self.report('other')
+        for value in ('unknown', ' UNKNOWN ', '  ', None):
+            with self.subTest(version=value):
+                for folder in (self.ref, other):
+                    path = folder / 'summary.json'
+                    summary = offline.read(path)
+                    summary['env']['torch_npu'] = value
+                    write(path, summary)
+                result = offline.evaluate(self.ref, [other])
+                self.assertEqual(result['status'], 'INCONCLUSIVE')
+                self.assertIn('torch_npu', result['error'])
+
+    def test_checkpoint_manifest_must_match_plan_and_model(self):
+        model = 'simplified_ds'
+        keys = MODELS[model].KEYS
+        other = self.report('other')
+        path = other / 'summary.json'
+        summary = offline.read(path)
+        for manifest in (None, {}, {model: keys}, {model: {}}, {model: {'mla': keys}},
+                         {model: {'block': keys, 'mla': []}},
+                         {model: {'block': keys}, 'extra': {}},
+                         {model: {'block': keys[:-1]}}, {model: {'block': keys + ['extra']}},
+                         {model: {'block': keys[:-1] + [keys[0]]}}):
+            with self.subTest(manifest=manifest):
+                summary['checkpoints'] = manifest
+                write(path, summary)
+                row = offline.evaluate(self.ref, [other])['targets'][0]
+                self.assertEqual((row['status'], row['compared_cases']), ('INCONCLUSIVE', 0))
+                self.assertIn('checkpoints', row['error'])
+        del summary['checkpoints']
+        write(path, summary)
+        self.assertEqual(offline.evaluate(other, [self.ref])['status'], 'INCONCLUSIVE')
+        self.assertEqual(offline.evaluate(self.ref, [other])['status'], 'INCONCLUSIVE')
 
     def test_order_and_steps_are_irrelevant(self):
         target = self.report('other', seeds=(2, 1), rounds=(2, 1))

@@ -267,6 +267,8 @@ python3 main.py --compare --reference "${REF:?}" --target "${TARGET:?}" --output
 
 - 双方必须独立完成自比较并得到 `PASS`，至少跑完一遍完整计划。默认保存每组输入、权重和参考检查点的 SHA-256 摘要。使用 `--no-digest` 或仅执行 `--check-env` 的报告无法比较。
 - 设备型号、架构、Python、PyTorch、torch_npu、CANN、驱动版本和模型源码必须一致。用例集、模型、轮次、全部参数和各配置执行次数也必须一致。允许执行顺序、设备编号、时长和步数不同。
+- 两侧报告都必须包含字符串 `args.label`。未指定 `--label` 时写入空字符串，两张卡的标签可以不同。`summary.json` 中的 `checkpoints` 必须列出计划中的全部模型和路径，检查点名称须与模型定义一致，不能缺失、重复或多出。
+- 缺少上述字段、检查点不完整，或运行环境版本为空、为 `unknown` 时，该报告的比较结果为 `INCONCLUSIVE`（退出码 3）。无法获取 torch_npu 版本时，自比较仍可运行，报告中的 `env.torch_npu` 为 `null`。
 - 容器内需能读取宿主机驱动的 `version.info`。默认目录为 `/usr/local/Ascend/driver`，也可通过 `ASCEND_DRIVER_HOME` 指定。缺失时横向比较会返回 `INCONCLUSIVE`。检查点变更后请用同一份模型代码重新采集两侧报告。
 - 每组先比较输入和权重，只有一致时才比较参考输出。摘要可定位到具体张量，无法还原差异元素的坐标。
 

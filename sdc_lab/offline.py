@@ -34,6 +34,25 @@ def identity(job):
     return tuple(sorted((k, v) for k, v in job.items() if k != 'slot'))
 
 
+def check_checkpoints(checkpoints, plan):
+    paths = defaultdict(set)
+    for job in plan:
+        paths[job['model']].add(job.get('path'))
+    require(isinstance(checkpoints, dict) and checkpoints.keys() == paths.keys(),
+            'checkpoints models differ from plan')
+    for model, variants in paths.items():
+        actual = checkpoints[model]
+        require(isinstance(actual, dict) and actual.keys() == {p or 'block' for p in variants},
+                f'checkpoints paths differ from plan for {model}')
+        for path in variants:
+            name = path or 'block'
+            keys = actual[name]
+            expected = spec_for(MODELS[model], path).KEYS
+            require(isinstance(keys, list) and all(isinstance(k, str) for k in keys)
+                    and Counter(keys) == Counter(expected),
+                    f'Invalid checkpoints for {model}.{name}')
+
+
 def check_tensors(tensors, expected):
     require(isinstance(tensors, dict) and set(tensors) == set(expected), 'Missing or unexpected tensors')
     for key, t in tensors.items():
@@ -53,17 +72,23 @@ class Snapshot:
         meta = summary['digests']
         self.run_id = summary['run_id']
         require(re.fullmatch('[0-9a-f]{32}', self.run_id), 'Invalid report identity')
-        self.label = summary['args'].get('label', '')
+        require('label' in summary['args'] and isinstance(summary['args']['label'], str),
+                'Missing or invalid args.label')
+        self.label = summary['args']['label']
         self.suite = summary['args']['suite']
         require(self.suite in (None, *SUITES), 'Unknown suite')
         self.env = {k: summary['env'][k] for k in ('arch', 'python', 'device_name', 'torch', 'torch_npu')}
         self.env.update({k: meta[k] for k in ('driver', 'cann', 'models_sha256')})
-        require(all(isinstance(v, str) and v for v in self.env.values()), 'Incomplete runtime metadata')
+        for key, value in self.env.items():
+            require(isinstance(value, str) and value.strip().casefold() not in ('', 'unknown'),
+                    f'Missing or unknown runtime metadata: {key}')
         require(meta['algorithm'] == 'sha256', 'Unknown digest algorithm')
         plan = read(path / 'plan.json')
         require(isinstance(plan, list) and plan and len(plan) == summary['planned_cases'], 'Invalid plan')
         self.plan = Counter(identity(job) for job in plan)
         require(set(summary['args']['models']) == {job['model'] for job in plan}, 'Model list differs from plan')
+        require('checkpoints' in summary, 'Missing summary.checkpoints')
+        check_checkpoints(summary['checkpoints'], plan)
         n = summary['cases']
         require(type(n) is int and n >= len(plan) and n == meta['cases'] and summary['steps'] >= n,
                 'Incomplete run or missing digests')

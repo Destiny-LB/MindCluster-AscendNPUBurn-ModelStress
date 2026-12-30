@@ -89,6 +89,7 @@ class RunnerTests(unittest.TestCase):
                 torch.npu.set_device.assert_called_once_with(2)
                 torch.use_deterministic_algorithms.assert_called_once_with(True)
                 self.assertEqual(env['missing_ops'], [])
+                self.assertIsNone(env['torch_npu'])
 
     def test_device_setup_failure_is_reported(self):
         with patch.object(Example, 'setup', side_effect=RuntimeError('device unavailable')) as setup:

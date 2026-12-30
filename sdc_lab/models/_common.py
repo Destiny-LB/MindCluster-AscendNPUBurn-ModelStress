@@ -10,7 +10,7 @@ def init_npu(index, required):
     torch.npu.set_device(index)
     torch.use_deterministic_algorithms(True)
     env = dict(device_name=torch.npu.get_device_name(index), torch=torch.__version__,
-               torch_npu=getattr(tn, '__version__', 'unknown'),
+               torch_npu=getattr(tn, '__version__', None),
                visible_count=torch.npu.device_count(),
                missing_ops=[name for name in required if not hasattr(tn, name)])
     return torch, tn, 'npu:%d' % index, torch.bfloat16, env
