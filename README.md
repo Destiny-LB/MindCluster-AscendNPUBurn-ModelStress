@@ -238,6 +238,8 @@ python3 main.py --model simplified_ds --device "$D" --seq-length 2240 --seed 212
 
 默认报告保存在 `results/` 下，每次运行单独建目录。先看 `summary.json` 的 `status` 和分模型统计 `by_model`，再查 `events.jsonl` 中对应的用例。
 
+`summary.json` 的 `args.models` 列出执行计划中的模型。单模型和多模型都按 `checkpoints[模型名][路径]` 读取检查点，例如 `checkpoints.simplified_qwen.block` 和 `checkpoints.simplified_qwen.gmm_dx`。完整 Block 的路径名为 `block`。手动运行时，未显式指定的长度和种子在参数中为 `null`，实际取值见 `plan.json`。
+
 | 状态 | 退出码 | 含义 |
 |---|---:|---|
 | `ENV_OK` | 0 | 环境检查通过，尚未测量 |

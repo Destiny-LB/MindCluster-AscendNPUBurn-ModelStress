@@ -42,7 +42,7 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 在容器内的 Bash 中设定逻辑编号 D、物理卡标记 P、Python 解释器 PY。记录每次命令、Report 路径、退出码和最终状态。一张卡上顺序执行，使用同一个入口调度多个模型。不得并发占用同一张卡。
 
 - 使用 `--model all` 时，`baseline` 及 `rotation` 每轮的第 1、2、3、5、6、8 组是历史异常配置，完整参数见 README。未指定套件且要求复测历史配置时，使用 `selection=(--suite baseline)`。前八组还包含两组 Dense 用例，默认继续完成受托计划。按实际完成情况报告各组参数、测量步数、异常步数和首错检查点，注明跳过或截短的组。
-- 综合筛查用 `--model all --suite baseline`，分轮巡检用 `rotation`。只要求原有手动压测时沿用下方手动模式。基准数据仅来自 910B4，目标机必须先验证。
+- 综合筛查用 `--model all --suite baseline`，分轮巡检用 `rotation`。手动压测按下方示例指定参数。基准数据仅来自 910B4，目标机必须先验证。
 - 以下示例使用三个模型的 baseline。按委托范围设置 models 和 selection 数组。仅测一个模型时，例如 `models=(simplified_ds)`。全量轮换使用 `selection=(--suite rotation)`。指定轮次用 `selection=(--suite rotation --round 2)`。轮号仅支持 1、2、3。每轮都包含三个模型。跨进程巡检时记录已完成的轮号，按 1、2、3 循环显式指定。省略 `--round` 会执行全部三轮。
 - 运行指定套件时不要追加手动参数。如果缺少 cases 文件，先检查部署副本。不要通过删除套件参数或跳过不支持的配置获取 PASS。
 
@@ -61,11 +61,11 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 "${probe[@]}" "${selection[@]}" --smoke
 ```
 
-核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps 为计划中每组 3×window 之和（无 window 时按 1），逐模型核对 by_model。全模型 baseline 共 54 组，每个模型各 18 组。前 24 组为核心用例，后 30 组为扩展用例。完整 rotation 共 171 组。轮换每轮 57 组（Dense 13、Qwen 22、DS 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。全模型 baseline 冒烟 1389 步（Dense 525、Qwen 432、DS 432）。完整 Block 检查点数 Dense 28、DS 46、Qwen 30。两个 MoE 模型均检查路由权重梯度 `d_prob` 与路由专家的 `d_swiglu`。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，完整 Block 其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
+核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps 为计划中每组 3×window 之和（无 window 时按 1），从 args.models 读取模型列表，按 checkpoints[模型名][路径] 核对检查点（完整 Block 的路径名为 block），逐模型核对 by_model。全模型 baseline 共 54 组，每个模型各 18 组。前 24 组为核心用例，后 30 组为扩展用例。完整 rotation 共 171 组。轮换每轮 57 组（Dense 13、Qwen 22、DS 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。全模型 baseline 冒烟 1389 步（Dense 525、Qwen 432、DS 432）。完整 Block 检查点数 Dense 28、DS 46、Qwen 30。两个 MoE 模型均检查路由权重梯度 `d_prob` 与路由专家的 `d_swiglu`。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，完整 Block 其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
 
 全模型 baseline 第 4、10、16 组为 Dense 独立 FFN 前向，分别检查 FP16、BF16、FP32 的 gate_up、swiglu、out。第 12、18 组为 DS 独立 MLA，分别使用 FP16 unit 和 BF16 scaled，均为 8192 tokens、hidden 12288、window 64。核对 kv_proj、kv、k_rope、d_kv_proj、dWkva 五项。第 14、23 组为 Qwen 的 gmm_dx（512 tokens、128 专家）和 gmm_dw（2048 tokens、16 专家），均为 BF16、TopK 8、专家宽度 768、窗口 64。两者都检查 gmm1、out、d_gmm1，第四项分别是 d_permuted 和 dW1。d_permuted 是 GMM1 输入梯度，与整层 dx 分开记录。
 
-每步对应一次 FFN 前向、一次 MLA 投影及权重梯度或一次 GMM 目标梯度计算，冒烟每组 3 个窗口。报告时列出 path、该组全部模型参数、window、seed、case_steps、case_errors、首个差异及参考状态，分别统计 FFN、MLA、gmm_dx、gmm_dw 和完整 Block。rotation 和省略套件的手动默认计划均不含上述连续计算路径。若两卡均 PASS，可用原有横向比较检查稳定差异。
+每步对应一次 FFN 前向、一次 MLA 投影及权重梯度或一次 GMM 目标梯度计算，冒烟每组 3 个窗口。报告时列出 path、该组全部模型参数、window、seed、case_steps、case_errors、首个差异及参考状态，分别统计 FFN、MLA、gmm_dx、gmm_dw 和完整 Block。rotation 和省略套件的手动默认计划均不含上述连续计算路径。若两卡均 PASS，可用横向比较检查稳定差异。
 
 用户要求按用例库正式压测一遍时，冒烟通过后运行下列命令。`baseline` 默认每组 30 秒，全模型有效测量 27 分钟，单模型 9 分钟。`rotation` 默认每组 30 秒，全模型单轮有效测量 28 分 30 秒，完整三轮 85 分 30 秒。只有用户另行指定单组时长时才追加 `--case-duration`。不要自动附加总时长。若明确指定总时长，追加 `--duration`，所有模型共享预算，可能截断最后一组或重复执行计划。核对实际完成的用例，不能将截短的测量描述为完整覆盖。
 
@@ -81,7 +81,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 
 - 预热后比较 A 和 B 的全部检查点。出现差异或非有限值时只追加一次 C。保留 REFERENCE_MISMATCH、NONFINITE_REFERENCE、DETAIL 和 REFERENCE_ARBITRATION。报告仲裁选择的完整参考对（AC、BC 或无），不能把 A 当成已知正确值。
 - 两份有限结果完全一致即可继续测量。仲裁恢复仍计一次参考异常。没有有效参考时程序记录 CASE_SKIPPED 并默认继续下一组，允许同一冒烟计划执行完。不要从外部重试至通过。指定测量时长时若整轮均无法测量，程序记录 NO_MEASURABLE_CASES 并结束。
-- `MISMATCH`（2）可能来自参考异常经仲裁恢复，也可能来自测量差异。后者须保留每组首次 MISMATCH、对应 DETAIL 及 CASE_DONE。当前代码不生成 RECHECK。`UNSTABLE_REFERENCE`（3）表示未能建立有效参考。两种退出码都要取回结果，不要因 shell 遇到非零退出码而遗漏报告。冒烟出现异常时不自动升级到长测。
+- `MISMATCH`（2）可能来自参考异常经仲裁恢复，也可能来自测量差异。后者须保留每组首次 MISMATCH、对应 DETAIL 及 CASE_DONE。`UNSTABLE_REFERENCE`（3）表示未能建立有效参考。两种退出码都要取回结果，不要因 shell 遇到非零退出码而遗漏报告。冒烟出现异常时不自动升级到长测。
 - 单遍计划按 cases + skipped_cases 对照 planned_cases。分别列出已测、参考不稳定跳过和未完成的用例。检查 skipped_cases，即使最终状态是其他提前终止原因也要报告已跳过的用例。
 - `RUNTIME_ERROR` 或无报告时检查 stderr、error.log、CANN 加载情况、设备可见性和实际报错的算子。若仅为 shell 未加载原环境，修正后重试并保留两次记录。不要静默跳过算子、降低精度或修改模型来获得 PASS。
 - 单次差异不能直接证明某个硬件单元故障。PASS 只表示测试窗口内未观察到不一致。同卡自比较可能漏掉稳定重复的错误。
@@ -94,7 +94,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 
 - 代码提交、模型名、目标卡及物理到逻辑映射、容器、运行环境、阶段状态。
 - 实际有效时长、完成组数、跳过组数 skipped_cases、参考异常组次 reference_errors、测量步数 steps、测量异常迭代数 errors、异常总数 total_errors（参考异常组次加测量异常迭代数）。区分冒烟与正式压测。
-- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、Dense 完整 Block 的 FFN 宽度、attention 和 norm 或 MoE 的专家数、TopK 与路由专家宽度（expert_width）、DS 的 q_rank、kv_rank、shared_width、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
+- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、Dense 完整 Block 的 FFN 宽度、attention 和 norm 或 MoE 的专家数、TopK 与路由专家宽度（expert_width）、DS 的 q_rank、kv_rank、shared_width、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标或位差。
 - 逐组读取 CASE_DONE 的 case_errors、case_error_rate、max_error_streak、checkpoint_errors 和 error_signatures。不要按 MISMATCH 日志条数计算异常步数，也不要把各检查点的次数相加作为异常步数。未完成时可用最近的 PROGRESS 报告阶段统计，注明采集时点。
 - 根据 error_signatures 中每组 keys 对应的 count 统计共现。DS 重点分开统计 `d_swiglu`、`d_gmm1`、`dW1` 的共现及各自独立出现次数，另列共享专家和 MLA 路径。按每个 CASE_DONE 的 case_errors 与 case_steps 计算异常比例。只用测量异常计算异常率，未测用例不计算。相同种子在两个模型上不代表同一组权重和输入。
 - 结果在宿主机的绝对路径。如受阻，附关键报错与仍缺的信息。

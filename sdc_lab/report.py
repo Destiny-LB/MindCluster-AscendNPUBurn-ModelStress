@@ -17,12 +17,14 @@ def counters():
 class Report:
     def __init__(self, args, keys):
         self.args = args
-        self.dir = Path(args.output).resolve() / ('%s_npu%d_' % (args.model, args.device) +
+        prefix = args.models[0] if len(args.models) == 1 else 'multi'
+        self.dir = Path(args.output).resolve() / ('%s_npu%d_' % (prefix, args.device) +
                    datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ'))
         self.dir.mkdir(parents=True)
         print('Report:', self.dir, flush=True)
         self.digests = None
-        self.info = dict(run_id=uuid.uuid4().hex, model=args.model, start=now(), args={k: v for k, v in vars(args).items() if k != 'plan'},
+        self.info = dict(run_id=uuid.uuid4().hex, start=now(),
+                         args={k: v for k, v in vars(args).items() if k != 'plan'},
                          **counters(), status='RUNNING', checkpoints=keys)
         plan = [job.describe() for job in args.plan]
         (self.dir / 'plan.json').write_text(json.dumps(plan, indent=2), encoding='utf-8')

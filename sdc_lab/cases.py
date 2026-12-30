@@ -21,27 +21,23 @@ class ModelCase:
 def spec_for(spec, path=None):
     if path is None:
         return spec
-    if not isinstance(path, str) or path not in getattr(spec, 'PATHS', {}):
+    if not isinstance(path, str) or path not in spec.PATHS:
         raise ValueError('Unsupported model path: %r' % path)
     return spec.PATHS[path]
 
 
-def dimensions(spec, lengths=None, seeds=None, *, smoke=False):
+def expand(spec, lengths=None, seeds=None, *, smoke=False, **params):
     lengths = lengths if lengths is not None else ([spec.SMOKE_LENGTH] if smoke else spec.LENGTHS)
     seeds = seeds if seeds is not None else ([2123] if smoke else [2123, 2124])
     if not lengths or not seeds:
         raise ValueError('Empty model case list')
-    allowed = (*spec.LENGTHS, *getattr(spec, 'EXTRA_LENGTHS', ()))
+    allowed = (*spec.LENGTHS, *spec.EXTRA_LENGTHS)
     if any(type(t) is not int or t not in allowed for t in lengths):
         raise ValueError('Supported sequence lengths: %s' % (sorted(allowed),))
     if any(type(s) is not int or not 0 <= s < 2**63 for s in seeds):
         raise ValueError('Seeds must be non-negative signed 64-bit integers')
-    return list(lengths), list(seeds)
 
-
-def expand(spec, lengths=None, seeds=None, *, smoke=False, **params):
-    lengths, seeds = dimensions(spec, lengths, seeds, smoke=smoke)
-    schema = getattr(spec, 'PARAMETERS', {})
+    schema = spec.PARAMETERS
     unknown = params.keys() - schema.keys()
     if unknown:
         raise ValueError('Unsupported parameters: %s' % sorted(unknown))

@@ -5,7 +5,7 @@ import json
 import sys
 import traceback
 
-from .cases import SUITES, dimensions, expand, load_suite, schedule, spec_for
+from .cases import SUITES, expand, load_suite, schedule, spec_for
 from .digests import DigestWriter
 from .execution import prepare, run_case
 from .models import MODELS
@@ -16,7 +16,8 @@ def parse(argv=None):
     p = argparse.ArgumentParser(
         description='Single-NPU model stress testing for silent data corruption',
         epilog='Offline comparison: main.py --compare --reference DIR --target DIR [DIR ...]')
-    p.add_argument('--model', nargs='+', choices=[*sorted(MODELS), 'all'], default=['simplified_qwen'])
+    p.add_argument('--model', dest='models', nargs='+', choices=[*sorted(MODELS), 'all'],
+                   default=['simplified_qwen'])
     p.add_argument('--list-models', action='store_true', help='List registered models and exit')
     p.add_argument('--suite', choices=SUITES, help='Run a saved suite once unless --duration is set')
     p.add_argument('--round', type=int, help='Select one rotation round (1-based)')
@@ -31,7 +32,7 @@ def parse(argv=None):
     p.add_argument('--seq-length', type=int, nargs='+')
     p.add_argument('--seed', type=int, nargs='+')
     p.add_argument('--path', choices=sorted({k for spec in MODELS.values()
-                                            for k in getattr(spec, 'PATHS', {})}),
+                                            for k in spec.PATHS}),
                    help='Dense FFN, DS MLA or Qwen GMM1 gradients')
     p.add_argument('--hidden', type=int, nargs='+')
     p.add_argument('--precision', nargs='+', help='Projection precision: fp16, bf16, or fp32 (FFN only)')
@@ -53,12 +54,12 @@ def parse(argv=None):
     if args.list_models:
         print('\n'.join(sorted(MODELS)))
         p.exit()
-    if 'all' in args.model and args.model != ['all']:
+    if args.models == ['all']:
+        args.models = list(MODELS)
+    elif 'all' in args.models:
         p.error('Use --model all alone')
-    if len(set(args.model)) != len(args.model):
+    elif len(set(args.models)) != len(args.models):
         p.error('Duplicate model')
-    args.models = list(MODELS) if args.model == ['all'] else args.model
-    args.model = args.models[0] if len(args.models) == 1 else 'multi'
     if args.device < 0:
         p.error('Device index must be nonnegative')
     if args.case_duration is None:
@@ -74,12 +75,6 @@ def parse(argv=None):
         params['path'] = [args.path]
     if args.suite and (args.seq_length or args.seed or params):
         p.error('Saved suites cannot be combined with manual model parameters')
-    if not args.suite and len(args.models) == 1:
-        try:
-            args.seq_length, args.seed = dimensions(
-                spec_for(MODELS[args.model], args.path), args.seq_length, args.seed, smoke=args.smoke)
-        except ValueError as exc:
-            p.error(str(exc))
     if not args.suite and args.duration is None:
         args.duration = 3600
     libraries = {}
@@ -102,9 +97,13 @@ def parse(argv=None):
     return args
 
 
+def planned_paths(plan):
+    return dict.fromkeys((job.model, job.case.params.get('path')) for job in plan)
+
+
 def execute(report):
     args = report.args
-    for name, path in dict.fromkeys((j.model, j.case.params.get('path')) for j in args.plan):
+    for name, path in planned_paths(args.plan):
         report.context = dict(model=name)
         if path:
             report.context['path'] = path
@@ -157,12 +156,10 @@ def main():
         from .offline import main as compare_main
         return compare_main(sys.argv[1:])
     args = parse()
-    keys = {}
-    for name in args.models:
-        variants = {j.case.params.get('path', 'block'): spec_for(MODELS[name], j.case.params.get('path')).KEYS
-                    for j in args.plan if j.model == name}
-        keys[name] = next(iter(variants.values())) if len(variants) == 1 else variants
-    report = Report(args, keys[args.model] if len(keys) == 1 else keys)
+    keys = {name: {} for name in args.models}
+    for name, path in planned_paths(args.plan):
+        keys[name][path or 'block'] = spec_for(MODELS[name], path).KEYS
+    report = Report(args, keys)
     try:
         status = execute(report)
     except KeyboardInterrupt:

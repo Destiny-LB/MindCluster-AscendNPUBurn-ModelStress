@@ -12,6 +12,9 @@ from sdc_lab import execution, runner
 
 
 class Example:
+    PATHS = {}
+    PARAMETERS = {}
+    EXTRA_LENGTHS = ()
     LENGTHS = (16, 32)
     SMOKE_LENGTH = 16
     KEYS = ['value']
@@ -32,10 +35,10 @@ class Example:
 class RunnerTests(unittest.TestCase):
     def test_qwen_defaults(self):
         args = runner.parse([])
-        spec = runner.MODELS[args.model]
-        self.assertEqual(args.model, 'simplified_qwen')
-        self.assertEqual(args.seq_length, [128, 512, 2048, 4096])
-        self.assertEqual(args.seed, [2123, 2124])
+        self.assertEqual(args.models, ['simplified_qwen'])
+        spec = runner.MODELS[args.models[0]]
+        self.assertEqual([(j.case.tokens, j.case.seed) for j in args.plan],
+                         [(t, s) for t in (128, 512, 2048, 4096) for s in (2123, 2124)])
         self.assertEqual(len(set(spec.KEYS)), 30)
         self.assertEqual((len(spec.FWD), len(spec.BWD)), (10, 15))
         self.assertTrue({'d_prob', 'd_swiglu'} <= set(spec.BWD))
@@ -44,7 +47,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_model_specific_arguments(self):
         with patch.dict(runner.MODELS, example=Example):
-            self.assertEqual(runner.parse(['--model', 'example', '--smoke']).seq_length, [16])
+            job, = runner.parse(['--model', 'example', '--smoke']).plan
+            self.assertEqual((job.case.tokens, job.case.seed), (16, 2123))
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 runner.parse(['--model', 'example', '--seq-length', '512'])
 
@@ -67,7 +71,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_second_model_rotation(self):
         code, summary, events = self.simulate(extra=['--seq-length', '16', '32', '--seed', '3', '5'])
-        self.assertEqual((code, summary['model'], summary['steps']), (0, 'example', 12))
+        self.assertEqual((code, summary['args']['models'], summary['steps']), (0, ['example'], 12))
+        self.assertEqual(summary['checkpoints'], {'example': {'block': ['value']}})
         self.assertEqual([e['case'] for e in events if e['kind'] == 'CASE_DONE'], [1, 2, 3, 4])
         self.assertEqual([(e['tokens'], e['seed']) for e in events if e['kind'] == 'CASE_DONE'],
                          [(16, 3), (16, 5), (32, 3), (32, 5)])
@@ -146,7 +151,8 @@ class RunnerTests(unittest.TestCase):
     def test_transient_mismatch_preserved(self):
         code, summary, events = self.simulate(hits=[2])
         self.assertEqual((code, summary['steps'], summary['errors']), (2, 3, 1))
-        self.assertNotIn('RECHECK', [e['kind'] for e in events])
+        self.assertEqual([(e['kind'], e['case_step']) for e in events if 'case_step' in e],
+                         [('MISMATCH', 1), ('DETAIL', 1)])
         self.assertEqual(events[-2]['case_error_rate'], 1 / 3)
 
     def test_repeated_mismatches_continue_and_reset_per_case(self):

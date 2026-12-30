@@ -341,6 +341,10 @@ class LibraryTests(unittest.TestCase):
             events = [json.loads(s) for s in (path/'events.jsonl').read_text().splitlines()]
             self.assertEqual((info['status'], info['cases'], info['steps'], info['errors']),
                              ('MISMATCH', 54, 1389, 1))
+            self.assertEqual(info['args']['models'], [QWEN, DS, DENSE])
+            for name, spec in MODELS.items():
+                expected = {'block': spec.KEYS, **{p: v.KEYS for p, v in spec.PATHS.items()}}
+                self.assertEqual(info['checkpoints'][name], expected)
             self.assertEqual([info['by_model'][m]['errors'] for m in (QWEN, DS, DENSE)], [1, 0, 0])
             done = [e for e in events if e['kind']=='CASE_DONE']
             self.assertEqual([e['case_errors'] for e in done], [1] + [0]*53)

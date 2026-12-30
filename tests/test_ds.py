@@ -10,8 +10,10 @@ from sdc_lab.models import simplified_ds as ds
 class DSTests(unittest.TestCase):
     def test_model_contract(self):
         args = runner.parse(['--model', 'simplified_ds'])
-        self.assertIs(runner.MODELS[args.model], ds)
-        self.assertEqual(args.seq_length, [128, 512, 2048, 4096])
+        self.assertEqual(args.models, ['simplified_ds'])
+        self.assertIs(runner.MODELS[args.models[0]], ds)
+        self.assertEqual([(j.case.tokens, j.case.seed) for j in args.plan],
+                         [(t, s) for t in (128, 512, 2048, 4096) for s in (2123, 2124)])
         self.assertEqual([len(ds.FWD), len(ds.BWD), len(ds.DW)], [16, 20, 10])
         self.assertEqual(len(set(ds.KEYS)), 46)
         self.assertTrue({'d_shared_silu', 'd_swiglu', 'd_gmm1', 'dW1', 'dWs1', 'dWs2'} <= set(ds.KEYS))
