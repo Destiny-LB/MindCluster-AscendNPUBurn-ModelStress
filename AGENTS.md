@@ -1,6 +1,6 @@
 # MindCluster-AscendNPUBurn-ModelStress 代跑任务单
 
-[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。可从任一仓库获取代码。复现实验时核对提交哈希，仅把需要故障卡验证的实验及其配套对照、分析工具提交到 GitHub 的 `experiment` 分支。仅在 CPU 或正常卡上开展的独立实验保留在本地。独立压测入口为 `main.py`。实验四单独调用上游 MatMul 子用例。保留目标机已有的项目和运行环境。
+[GitHub](https://github.com/Destiny-LB/MindCluster-AscendNPUBurn-ModelStress) 是主仓库，[GitCode](https://gitcode.com/qq_18720559/MindCluster-AscendNPUBurn-ModelStress) 是镜像。可从任一仓库获取代码。复现实验时核对提交哈希，仅把需要故障卡验证的实验及其配套对照、分析工具提交到 GitHub 的 `research` 分支。仅在 CPU 或正常卡上开展的独立实验保留在本地。独立压测入口为 `main.py`。实验四单独调用上游 MatMul 子用例。保留目标机已有的项目和运行环境。
 
 你是目标机上的执行 Agent。用户要在已有的昇腾 PyTorch 容器内，用指定的 Ascend 910B2C 故障卡运行单卡模型级自比较。请直接执行用户委托的阶段，保存证据，给出简短中文结论。不要只复述本文。用户指定的卡、容器、时长和停止条件优先。
 
@@ -38,9 +38,9 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 - 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
 
-## experiment 当前任务 · 实验十二 跨模型计算规模与连续执行时间
+## research 当前任务 · 实验十二 跨模型计算规模与连续执行时间
 
-使用 `experiment` 分支，核实用户指定的卡、物理到逻辑编号映射及当前可用显存。复用容器和 CANN 环境，在项目根目录运行。NPU 只做真实计算和逐步自比较。不同卡、预跑和正式测试分别设置全新的 OUT 目录。原故障机如已获指定，按物理卡 15（ref）、6（target）分别跑。
+使用 `research` 分支，核实用户指定的卡、物理到逻辑编号映射及当前可用显存。复用容器和 CANN 环境，在项目根目录运行。NPU 只做真实计算和逐步自比较。不同卡、预跑和正式测试分别设置全新的 OUT 目录。原故障机如已获指定，按物理卡 15（ref）、6（target）分别跑。
 
 用 Bash 设置 ROLE（ref 或 target）、OUT、物理号 P 和逻辑号 D。PY 默认 python3。STEPS 必须是 64 的正整数倍。默认 512，故障复测可设 2112 对齐实验十一的固定窗口曝光。若需短预跑，在独立目录单次执行 `python3 -B -u -m sdc_lab.scale --device "$D" --label "physical-$P" --steps 64 --output "$OUT/smoke"`。
 
@@ -110,7 +110,7 @@ done
 
 ## 实验十一 跨模型前向调度迁移
 
-用 `experiment` 分支。NPU 仅跑真实计算和一致性校验，按上文核实容器、逻辑卡、物理卡和空闲状态。原故障机仅在用户指定时测物理卡 15（ref）和 6（target）。每卡单独保存。不得在 NPU 上执行软件扰动。
+用 `research` 分支。NPU 仅跑真实计算和一致性校验，按上文核实容器、逻辑卡、物理卡和空闲状态。原故障机仅在用户指定时测物理卡 15（ref）和 6（target）。每卡单独保存。不得在 NPU 上执行软件扰动。
 
 在项目根目录设置 PY、OUT 和 ROLE（ref 或 target），另设置 P 为物理卡号、D 为容器逻辑号。用 Bash 执行，默认 NPU 每组 2112 步，确保各调度整窗。首次可在单独目录先测 64 步。不启动 profiler 或 NPU-Burn。
 
@@ -142,7 +142,7 @@ done
 
 ## 实验九 MLA 连续投影与校验
 
-用户委托实验九时，在 `experiment` 分支执行。先按上文核对设备和环境。正常机可独立运行、分析，无需另一张卡。仅在用户指定原故障机双卡复测时使用物理卡 15 为基准、6 为目标，两卡同一提交、同一环境。不要替换设备或停止其他任务。实验无需 NPU-Burn 和 profiler。不要对故障机执行软件模拟测试。
+用户委托实验九时，在 `research` 分支执行。先按上文核对设备和环境。正常机可独立运行、分析，无需另一张卡。仅在用户指定原故障机双卡复测时使用物理卡 15 为基准、6 为目标，两卡同一提交、同一环境。不要替换设备或停止其他任务。实验无需 NPU-Burn 和 profiler。不要对故障机执行软件模拟测试。
 
 1. 在已按上文部署的容器项目根目录，设置 P 为实际物理卡号，D 为容器逻辑号，PY 为解释器，ROLE 为 normal、ref 或 target。每卡用独立的输出目录。在 Bash 中执行下列函数。每阶段核实四套输入各 16 组均完整，参考失败组保留跳过记录。正常卡或基准卡异常时停止。目标卡完整自检异常可继续其余受托阶段。函数返回非零时保留日志并停止。
 
@@ -186,9 +186,9 @@ burst f2 --steps 2100 --seed 2136
 
 4. 每套输入 control、model_unit_w、inv3、model 都运行完整 MLA 前向子图。固定 q2 看批长 1/4/8/16/32/64，固定批长 16 与 64 比较同步 q0 和异步队列 q1/q2/q4。b16q2 对应实验八 F。r16q1/q2/q4 通过 mm 的 out 参数固定轮换 80 份 KV，在 r 组内比较队列深度。动态 b 与固定 r 之间还改变了输出分配方式。地址数只描述 KV 虚拟地址复用，显存为框架分配峰值。报告步数预算内命中轮、实际吞吐和显存，首错步表示逻辑步号。不要用正常卡吞吐推断故障检出率。
 
-## experiment 实验八 · MLA 数值覆盖
+## research 实验八 · MLA 数值覆盖
 
-用户委托实验八时执行本节。使用 GitHub 的 `experiment` 分支，两卡同一提交。按上文核实设备空闲状态、实际机型、容器和物理到逻辑映射，保留已有工作区。仅在用户指定的原故障机使用物理卡 15 为基准、6 为目标。在其他机器上遵循用户指定的卡号和角色。无需 NPU-Burn 和 profiler，不做故障注入。
+用户委托实验八时执行本节。使用 `research` 分支，两卡同一提交。按上文核实设备空闲状态、实际机型、容器和物理到逻辑映射，保留已有工作区。仅在用户指定的原故障机使用物理卡 15 为基准、6 为目标。在其他机器上遵循用户指定的卡号和角色。无需 NPU-Burn 和 profiler，不做故障注入。
 
 1. 按上文部署。在各卡对应的容器项目根目录设置 P 为物理号，D 为确认后的逻辑号，ROLE 为 ref 或 target，PY 为支持 torch_npu 的解释器，RESULTS 为可保留报告的目录。每张卡单独执行下列 Bash 函数。先冒烟，两卡均核对成功再开始正式测量。
 
@@ -243,9 +243,9 @@ python3 analyze.py --schedule-matrix --reference "$REF" --target "$TARGET" --out
 - x_low、x4、x16 和 w_low、w4 单边缩放。inv±3、inv±6 使用 2 的幂做互逆缩放。以实测 KV 摘要判断能否视作相同输出。跨配置差异不算自检异常。
 - uniform 由高斯样本经分布函数变换得到，sparse 随机置零约一半，tail 对约千分之一的元素放大 16 倍，均按理论二阶矩校正。tail_small_w 再缩放 W。positive 与 alternate 比较绝对值和归约维两侧同步交替符号。cast_bf16、cast_fp32 由同一 FP16 样本转换。
 
-## experiment 实验七 · MLA 前向调度
+## research 实验七 · MLA 前向调度
 
-用户委托实验七时，使用 GitHub 的 `experiment` 分支，两卡同一提交。若已有工作区有改动，用独立 worktree 保留原现场。沿用上文设备和容器检查，仅在用户指定的故障机上使用物理卡 15 为基准、6 为目标。以实际型号为准。不得更换卡、停止其他服务或注入故障。无需加载 NPU-Burn。
+用户委托实验七时，使用 `research` 分支，两卡同一提交。若已有工作区有改动，用独立 worktree 保留原现场。沿用上文设备和容器检查，仅在用户指定的故障机上使用物理卡 15 为基准、6 为目标。以实际型号为准。不得更换卡、停止其他服务或注入故障。无需加载 NPU-Burn。
 
 1. 按上文部署 main.py、analyze.py、sdc_lab/ 和 cases/。每卡分别在项目根目录启动独立进程。先设置物理号 P、确认后的容器逻辑号 D、解释器 PY。RESULTS 为可保留报告的父目录。默认跑全套，不能只统计已知敏感配置。
 
@@ -283,9 +283,9 @@ schedule timing --steps 96 --profile
 
 4. 返回四轮汇总 report.md 和独立采集表格。保留 analysis.json。明确报告跨卡输入差异、组间参考差异、仲裁与跳过，以及目标卡自检异常时横向 INCONCLUSIVE。分开列出 control、model、bf16、edge 四套配置的异常步数与分母、命中轮、首错步和异常键。不要把参考失败当成测量命中。A 仅作独立投影对照。B–F 同样校验四个前向检查点。重点对比 B/C、D/E、E/F，以及相对 B 新增和漏掉的命中轮。附原始设备型号、逻辑映射、地址数、投影间隙和批末间隙，时间线不可用时注明原因。冒烟、采集与正式测量分开统计。不凭单卡推断普遍检出率。
 
-## experiment 实验六 · MLA 连续投影与校验
+## research 实验六 · MLA 连续投影与校验
 
-用户委托实验六时执行本节。使用 `experiment` 分支同一提交，仅在用户指定的故障机上以物理卡 15 为基准、6 为目标，记录真实机型。若旧工作区有改动，用新的独立 worktree 保留原现场。按上文核实两张卡的空闲状态、物理到逻辑映射、驱动、CANN 和容器。复用实验四可运行 NPU-Burn 26.2.0 的 Python 解释器。A 必须直接调用原生 MatmulOp，不修改比较规则。不要在故障机进行故障注入。
+用户委托实验六时执行本节。使用 `research` 分支同一提交，仅在用户指定的故障机上以物理卡 15 为基准、6 为目标，记录真实机型。若旧工作区有改动，用新的独立 worktree 保留原现场。按上文核实两张卡的空闲状态、物理到逻辑映射、驱动、CANN 和容器。复用实验四可运行 NPU-Burn 26.2.0 的 Python 解释器。A 必须直接调用原生 MatmulOp，不修改比较规则。不要在故障机进行故障注入。
 
 1. 在容器内项目根目录，为每卡分别设置 P 为物理卡号、D 为逻辑卡号、PY 为解释器。两卡分别用同一阶段参数启动独立进程。RESULTS 指向可保留报告的路径。若包不能自动定位，BURN_ROOT 指向已有的 ascend_npu_burn 包目录。
 
@@ -322,9 +322,9 @@ continuity timing --steps 96 --seed 2123 --profile
 
 4. 每轮报告 A–I 参考仲裁和跳过、测量异常步数及分母、首错步、异常键、地址数、平均周期。H 校准单列。先查 A/B 能否复现，再查 B/I 输出轮换、I/C 调度、D/H 周期、D/E 检查点和 F/G 批末间隙。若实际地址数或周期不匹配，标注限制。A 恒在首位，反序轮也更换了种子。性能采集独立汇报，不并入正式异常率。实验六 E 对应实验四 C。单独 A 命中不能算模型检出。
 
-## experiment 实验四 MatMul 到 MLA 六组对照
+## research 实验四 MatMul 到 MLA 六组对照
 
-用户委托实验四时执行本节。使用 `experiment` 分支的同一提交，仅在用户指定的故障机上以物理 15 为基准、6 为目标。核对实际型号，保留原始 device_name。按前文确认卡空闲、逻辑映射、驱动版本和容器。两个进程应使用同一环境。不要在两张卡之间传输张量。
+用户委托实验四时执行本节。使用 `research` 分支的同一提交，仅在用户指定的故障机上以物理 15 为基准、6 为目标。核对实际型号，保留原始 device_name。按前文确认卡空闲、逻辑映射、驱动版本和容器。两个进程应使用同一环境。不要在两张卡之间传输张量。
 
 1. 使用已有可运行 NPU-Burn 26.2.0 MatMul 的容器。确保 PY 指向对应 Python，能读取驱动版本。优先自动定位已安装的 `ascend_npu_burn`，也可给命令追加 `--burn-root` 指向含 benchmarks、common 的可信安装目录。若导入失败，检查 CANN 环境和安装位置。禁止用手写 MatMul 代替 A 组。
 2. 每张卡在项目根目录执行下列 Bash。D 为核实后的逻辑号，P 为对应物理号。每次使用新的 OUT，保留退出码及每个目录的 bridge.json。
@@ -345,9 +345,9 @@ bridge smoke --steps 3 --seed 2123
 4. 同阶段按卡配对，用 `python3 analyze.py --bridge --reference "$REF" --target "$TARGET" --output "$OUT"` 汇总。REF 和 TARGET 是直接包含 bridge.json 的目录。各轮分别展示 report.md，保留 analysis.json。分析进程退出 0 只表示汇总成功。A 使用原生单份参考和异步校验。B–F 分开报告参考分歧、测量异常和首个异常步，区分 kv 与梯度。目标卡自检异常时横向结果为 INCONCLUSIVE。输入摘要存在差异时标清对应组和字段。
 5. 先看 A 是否命中。A 没命中时不能据此判定故障消失或 RMSNorm 掩盖故障。A–D 同操作数，E 改变归一化与反向链，F 更换数据来源。两轮同时改变 seed 和顺序，不单独归因。记录完整状态，勿将单独 A/B 命中计入模型检出。
 
-## experiment 实验三 · MLA 十二组
+## research 实验三 · MLA 十二组
 
-用户委托 MLA 实验三时，仅跑 `mla_coverage`。仅当用户明确点名 FFN 五组时改用 `ffn_scaling`。两项共用下面的流程，分别生成报告。长期分支为 `main` 和 `experiment`。更新旧克隆时先核实 origin 指向主仓，执行 `git fetch --prune origin`。本地有改动或分支冲突时保留原工作目录，使用 `git worktree add --detach <新的空闲路径> origin/experiment`。记录两卡使用的同一提交。
+用户委托 MLA 实验三时，仅跑 `mla_coverage`。仅当用户明确点名 FFN 五组时改用 `ffn_scaling`。两项共用下面的流程，分别生成报告。三个主要分支为 `main`（端到端训练）、`block-stress`（Block 压测与回归）和 `research`（故障激发机理研究）。更新旧克隆时先核实 origin 指向主仓，执行 `git fetch --prune origin`。本地有改动或分支冲突时保留原工作目录，用 `git worktree add --detach <新的空闲路径> <已核实的提交哈希>`。记录两卡使用的同一提交。
 
 1. 按用户指定的基准卡、目标卡分别核实设备映射。此次约定物理卡 15 为基准、6 为目标，仅适用于用户指定的故障卡机器。没有这对卡时不要自行替换。核对两卡的驱动、CANN、torch、torch_npu 和芯片型号。仅在用户指定卡空闲时运行。
 2. 在容器的项目目录内为每张卡分别设好 D 和 P。先核对计划与环境，再执行同一阶段。保留每次的 Report 目录和退出码。下面 Bash 函数会原样返回异常退出码，在启用 set -e 时用 if 接收。
