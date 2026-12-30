@@ -11,9 +11,9 @@ class DS3Tests(unittest.TestCase):
         args = runner.parse(['--model', 'simplified_ds3'])
         self.assertIs(runner.MODELS[args.model], ds)
         self.assertEqual(args.seq_length, [128, 512, 2048, 4096])
-        self.assertEqual([len(ds.FWD), len(ds.BWD), len(ds.DW)], [16, 17, 10])
-        self.assertEqual(len(set(ds.KEYS)), 43)
-        self.assertTrue({'d_swiglu', 'd_gmm1', 'dW1', 'dWs1', 'dWs2'} <= set(ds.KEYS))
+        self.assertEqual([len(ds.FWD), len(ds.BWD), len(ds.DW)], [16, 20, 10])
+        self.assertEqual(len(set(ds.KEYS)), 46)
+        self.assertTrue({'d_shared_silu', 'd_swiglu', 'd_gmm1', 'dW1', 'dWs1', 'dWs2'} <= set(ds.KEYS))
         self.assertEqual((ds.EXPERTS, ds.GROUPS, ds.ACTIVE_GROUPS, ds.TOP_K), (256, 8, 4, 8))
         self.assertEqual((ds.QK, ds.VALUE), (192, 128))
 

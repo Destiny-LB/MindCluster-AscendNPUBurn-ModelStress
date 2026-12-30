@@ -53,7 +53,14 @@ class Checkpoints:
         # A view gives this branch its own gradient hook. A hook on h would
         # also include the residual gradient added by the other consumer.
         branch = self('norm2_input', h.view_as(h))
-        return self('norm2', rms_norm(branch, dtype))
+        a = self('norm2_input_fp32', branch.float())
+        return self('norm2', _rms_norm_fp32(a).to(dtype))
+
+    def swiglu(self, gate, up, *, shared=False):
+        # Observe the gradient entering SiLU backward before its derivative can mask it.
+        from torch.nn.functional import silu
+        name = 'shared_silu' if shared else 'silu'
+        return self(name, silu(gate)) * up
 
     def finish(self, torch, out, dy, x, weights, dw_names):
         if len(weights) != len(dw_names):

@@ -36,11 +36,13 @@ python3 main.py --model all --suite coverage --device "$D"
 
 | 模型 | 主要计算路径 | 前向检查点 | 中间梯度 | 权重梯度 |
 |---|---|---:|---:|---:|
-| [simplified_dense](sdc_lab/models/simplified_dense.py) | 多头注意力、全连接 SwiGLU、普通矩阵乘 | 10 | 12 | 4 |
-| [simplified_qwen3](sdc_lab/models/simplified_qwen3.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 10 | 11 | 5 |
-| [simplified_ds3](sdc_lab/models/simplified_ds3.py) | 多头潜在注意力（MLA）、分组路由、共享专家和路由专家 | 16 | 17 | 10 |
+| [simplified_dense](sdc_lab/models/simplified_dense.py) | 多头注意力、全连接 SwiGLU、普通矩阵乘 | 10 | 14 | 4 |
+| [simplified_qwen3](sdc_lab/models/simplified_qwen3.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 10 | 13 | 5 |
+| [simplified_ds3](sdc_lab/models/simplified_ds3.py) | 多头潜在注意力（MLA）、分组路由、共享专家和路由专家 | 16 | 20 | 10 |
 
-三个模型都检查第一处 RMSNorm 反向传播的两个位置。先采集转换前的 FP32 输入梯度 `d_norm1_input_fp32`，再采集转换后、残差相加前的 BF16 分支梯度 `d_norm1_input`。前者能发现转换时被舍入掩盖的差异，后者能发现转换后出现且在残差相加时消失的差异。原有 `d_norm1` 记录归一化输出的梯度，`dx` 记录合并后的输入梯度。第二处 RMSNorm 的 `d_norm2_input` 也在残差相加前采集。
+三个模型在两处 RMSNorm 反向传播中，都检查精度转换前的 FP32 分支梯度（`d_norm1_input_fp32`、`d_norm2_input_fp32`）和转换后、残差相加前的 BF16 分支梯度（`d_norm1_input`、`d_norm2_input`）。这些位置可以分别观察舍入或残差相加可能掩盖的差异。
+
+`d_silu` 记录 SiLU 输出收到的 BF16 梯度，即门控乘法反传后、乘以 SiLU 导数前的梯度。Dense 检查全连接分支，两个 MoE 检查路由专家，DS3 还用 `d_shared_silu` 单独检查共享专家。新增梯度会增加参考存储和逐步比较开销。
 
 Dense 和 Qwen3 另检查旋转后的 `Q_rope`，DS3 的 `Q` 已包含旋转分量。两个 MoE 模型在专家筛选前检查全部 FP32 `router_scores`，Qwen3 取 Softmax 输出，DS3 取加偏置前的 Sigmoid 输出。其余检查点使用 BF16。
 
@@ -74,6 +76,8 @@ python3 main.py --model all --suite regression --list-cases
 ```
 
 与快速开始使用相同的环境检查、冒烟和正式测量流程，将 `--suite coverage` 换为 `--suite regression`。全模型冒烟共 18 步。正式测量如需每组 60 秒，追加 `--case-duration 60`，一遍共 6 分钟。保留每组实际步数、异常步数与检查点组合。单次未复现不代表故障消失。此集合用于回归，全面筛查仍用 `coverage`。
+
+对照新增检查点的影响时，可使用提交 `05c33f3`。它包含相同的回归清单和原有检查点。保持设备、环境、参数和时长一致，分别统计每组的测量步数、异常步数及命中位置。跨提交请分别判读报告，`--compare` 仅用于同一模型源码下的横向比较。
 
 ### 复测指定配置
 

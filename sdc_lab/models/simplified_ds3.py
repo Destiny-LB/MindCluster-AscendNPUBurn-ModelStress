@@ -17,10 +17,11 @@ PARAMETERS = {'experts': (EXPERTS, (64, 128, 256)), 'topk': (TOP_K, (2, 4, 8)),
 FWD = ('q_latent kv_latent Q K V proj router router_scores ids prob gmm1 swiglu expert '
        'combine shared out').split()
 BWD = ('dx d_norm1 d_norm1_input_fp32 d_norm1_input d_q_latent d_kv_latent d_Q d_K d_V '
-       'd_norm2 d_norm2_input d_router d_prob d_gmm1 d_swiglu d_expert d_shared_gate').split()
+       'd_norm2 d_norm2_input_fp32 d_norm2_input d_silu d_router d_prob d_gmm1 d_swiglu d_expert '
+       'd_shared_silu d_shared_gate').split()
 DW = 'dWqa dWqb dWkva dWkvb dWo dWr dW1 dW2 dWs1 dWs2'.split()
 INPUTS = ('x', 'dy', 'cos', 'sin', 'mask', 'bias')
-FP32 = ('router_scores', 'd_norm1_input_fp32')
+FP32 = ('router_scores', 'd_norm1_input_fp32', 'd_norm2_input_fp32')
 KEYS = FWD + BWD + DW
 
 
@@ -112,11 +113,11 @@ class Model:
         ordered = ids.flatten().sort().values.int()
         groups = tn.npu_moe_compute_expert_tokens(ordered, self.num_experts).long()
         gate, up = capture('gmm1', GMM.apply(z, w1, groups)).chunk(2, -1)
-        act = capture('swiglu', torch.nn.functional.silu(gate) * up)
+        act = capture('swiglu', capture.swiglu(gate, up))
         y = capture('expert', GMM.apply(act, w2, groups))
         routed = capture('combine', tn.npu_moe_token_unpermute(y, idx, probs=p))
         gate, up = capture('shared_gate', u @ ws1).chunk(2, -1)
-        shared = capture('shared', (torch.nn.functional.silu(gate) * up) @ ws2)
+        shared = capture('shared', capture.swiglu(gate, up, shared=True) @ ws2)
         return routed + shared
 
     def run(self):

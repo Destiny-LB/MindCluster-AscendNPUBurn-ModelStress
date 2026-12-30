@@ -30,6 +30,16 @@ def identity(case):
 
 
 class LibraryTests(unittest.TestCase):
+    def test_branch_checkpoints(self):
+        for name, spec in MODELS.items():
+            with self.subTest(model=name):
+                self.assertTrue({'d_norm1_input_fp32', 'd_norm2_input_fp32'} <= set(spec.FP32))
+                self.assertTrue(set(spec.FP32) <= set(spec.KEYS))
+                self.assertTrue({'d_norm2_input_fp32', 'd_norm2_input', 'd_silu'} <= set(spec.BWD))
+                self.assertNotIn('d_silu', spec.FP32)
+                self.assertEqual('d_shared_silu' in spec.BWD, name == DS3)
+                self.assertEqual(len(spec.KEYS), len(set(spec.KEYS)))
+
     def test_saved_suites(self):
         self.assertEqual(cases.SUITES, ('baseline', 'coverage', 'rotation', 'regression'))
         for model, expected, counts in (
@@ -349,13 +359,61 @@ class TensorTests(unittest.TestCase):
         from sdc_lab.models._common import Checkpoints, rms_norm
         h = torch.tensor([[1., 2., -3., 4.]], dtype=torch.bfloat16, requires_grad=True)
         dy = torch.tensor([[1., 2., 3., 4.]], dtype=h.dtype)
-        branch, = torch.autograd.grad(rms_norm(h, h.dtype), h, dy)
-        capture = Checkpoints([], ['dx', 'd_norm2', 'd_norm2_input'])
+        a = h.detach().float().requires_grad_()
+        grad, = torch.autograd.grad(rms_norm(a, h.dtype), a, dy)
+        branch = grad.bfloat16()
+        capture = Checkpoints([], ['dx', 'd_norm2', 'd_norm2_input_fp32', 'd_norm2_input'])
         out = h + capture.norm2(h, h.dtype)
         values = capture.finish(torch, out, dy, h, (), [])
+        self.assertEqual(values['d_norm2_input_fp32'].dtype, torch.float32)
+        self.assertTrue(torch.equal(values['d_norm2_input_fp32'], grad))
+        self.assertFalse(torch.equal(grad, branch.float()))
         self.assertTrue(torch.equal(values['d_norm2_input'], branch))
         self.assertTrue(torch.equal(values['d_norm2'], dy))
         self.assertTrue(torch.equal(values['dx'], branch + dy))
+
+    def test_single_bit_masked_by_cast_or_silu_backward(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        from sdc_lab.models._common import Checkpoints
+        from sdc_lab.compare import differences, mismatch_details
+
+        class Probe(Checkpoints):
+            def __call__(self, name, x):
+                if name == self.site:
+                    def flip(grad):
+                        changed = grad.contiguous().clone()
+                        raw = torch.int32 if changed.dtype == torch.float32 else torch.int16
+                        changed.view(raw).view(-1)[0] ^= 1
+                        return changed
+                    x.register_hook(flip)
+                return super().__call__(name, x)
+
+        for site in ('norm2_input_fp32', 'silu', 'shared_silu'):
+            with self.subTest(site=site):
+                class Spec:
+                    KEYS = ['dx', 'd_' + site]
+                    DW = []
+                    FP32 = ('d_norm2_input_fp32',)
+
+                def run(inject):
+                    capture = Probe([], Spec.KEYS)
+                    capture.site = site if inject else None
+                    x = torch.tensor([[.25, 2., -3., 4.]], dtype=torch.bfloat16, requires_grad=True)
+                    if site == 'norm2_input_fp32':
+                        out = capture.norm2(x, x.dtype)
+                    else:
+                        out = capture.swiglu(x, torch.full_like(x, 7.), shared=site == 'shared_silu')
+                    return capture.finish(torch, out, torch.ones_like(out), x, (), [])
+
+                ref, got = run(False), run(True)
+                key = 'd_' + site
+                self.assertEqual(differences(Spec, ref, got), [key])
+                detail = mismatch_details(Spec, key, ref[key], got[key])
+                self.assertEqual(detail['count'], 1)
+                self.assertEqual(int(detail['first']['xor'], 16), 1)
 
     def test_mixed_precision_details(self):
         try:
@@ -421,13 +479,18 @@ class TensorTests(unittest.TestCase):
             with self.subTest(**job.describe()):
                 model = spec.Model(case.tokens, case.seed, **case.params)
                 ref = model.run()
-                fp32 = ref['d_norm1_input_fp32']
-                bf16 = ref['d_norm1_input']
-                self.assertEqual(fp32.dtype, torch.float32)
-                self.assertEqual(bf16.dtype, torch.bfloat16)
-                self.assertEqual(fp32.shape, model.x.shape)
-                self.assertTrue(torch.equal(fp32.bfloat16(), bf16))
-                del fp32, bf16
+                for branch in ('d_norm1_input', 'd_norm2_input'):
+                    fp32 = ref[branch + '_fp32']
+                    bf16 = ref[branch]
+                    self.assertEqual(fp32.dtype, torch.float32)
+                    self.assertEqual(bf16.dtype, torch.bfloat16)
+                    self.assertEqual(fp32.shape, model.x.shape)
+                    self.assertTrue(torch.equal(fp32.bfloat16(), bf16))
+                    del fp32, bf16
+                gate = 'd_gate_up' if job.model == DENSE else 'd_gmm1'
+                self.assertEqual(ref['d_silu'].shape, ref[gate].chunk(2, -1)[0].shape)
+                if job.model == DS3:
+                    self.assertEqual(ref['d_shared_silu'].shape, ref['d_shared_gate'].chunk(2, -1)[0].shape)
                 if job.model == DENSE:
                     self.assertEqual(tuple(ref['dWgate_up'].shape), (2048, 2*case.params['ffn_width']))
                 else:

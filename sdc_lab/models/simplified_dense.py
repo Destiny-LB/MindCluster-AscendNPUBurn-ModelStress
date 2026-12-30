@@ -8,10 +8,10 @@ H, HEADS, D, WIDTH = 2048, 16, 128, 6144
 PARAMETERS = {'ffn_width': (WIDTH, range(6142, 6147))}
 FWD = 'Q Q_rope K V attention proj gate_up swiglu down out'.split()
 BWD = ('dx d_norm1 d_norm1_input_fp32 d_norm1_input d_Q d_K d_V d_attention '
-       'd_norm2 d_norm2_input d_gate_up d_swiglu').split()
+       'd_norm2 d_norm2_input_fp32 d_norm2_input d_silu d_gate_up d_swiglu').split()
 DW = 'dWqkv dWo dWgate_up dWdown'.split()
 INPUTS = ('x', 'dy', 'cos', 'sin', 'mask')
-FP32 = ('d_norm1_input_fp32',)
+FP32 = ('d_norm1_input_fp32', 'd_norm2_input_fp32')
 KEYS = FWD + BWD + DW
 REQUIRED = ('npu_fusion_attention',)
 
@@ -58,6 +58,6 @@ class Model:
         h = self.x + capture('proj', attn @ wo)
         u = capture.norm2(h, bf)
         gate, up = capture('gate_up', u @ gate_up).chunk(2, -1)
-        z = capture('swiglu', torch.nn.functional.silu(gate) * up)
+        z = capture('swiglu', capture.swiglu(gate, up))
         out = capture('out', h + capture('down', z @ down))
         return capture.finish(torch, out, self.dy, self.x, self.weights, DW)

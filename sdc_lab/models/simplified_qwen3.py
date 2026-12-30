@@ -6,10 +6,10 @@ LENGTHS = (128, 512, 2048, 4096)
 SMOKE_LENGTH = 512
 FWD = 'Q Q_rope K proj router router_scores gmm1 expert combine out'.split()
 BWD = ('dx d_norm1 d_norm1_input_fp32 d_norm1_input d_Q d_K d_V '
-       'd_norm2 d_norm2_input d_router d_gmm1').split()
+       'd_norm2 d_norm2_input_fp32 d_norm2_input d_silu d_router d_gmm1').split()
 DW = 'dWqkv dWo dWr dW1 dW2'.split()
 INPUTS = ('x', 'dy', 'cos', 'sin', 'mask')
-FP32 = ('router_scores', 'd_norm1_input_fp32')
+FP32 = ('router_scores', 'd_norm1_input_fp32', 'd_norm2_input_fp32')
 KEYS = FWD + BWD + DW
 H, E, D, I = 2048, 128, 128, 768
 TOP_K = 8
@@ -77,7 +77,7 @@ class Model:
         ordered = ids.flatten().sort().values.int()
         groups = tn.npu_moe_compute_expert_tokens(ordered, self.num_experts).long()
         gate, up = capture('gmm1', GMM.apply(z, w1, groups)).chunk(2, -1)
-        expert = capture('expert', GMM.apply(torch.nn.functional.silu(gate) * up, w2, groups))
+        expert = capture('expert', GMM.apply(capture.swiglu(gate, up), w2, groups))
         y = capture('combine', tn.npu_moe_token_unpermute(expert, idx, probs=p))
         out = capture('out', h + y)
         return capture.finish(torch, out, self.dy, self.x, self.weights, DW)

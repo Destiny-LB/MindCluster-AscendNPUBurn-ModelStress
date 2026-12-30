@@ -36,7 +36,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(args.model, 'simplified_qwen3')
         self.assertEqual(args.seq_length, [128, 512, 2048, 4096])
         self.assertEqual(args.seed, [2123, 2124])
-        self.assertEqual(len(set(spec.KEYS)), 26)
+        self.assertEqual(len(set(spec.KEYS)), 28)
         self.assertEqual(len(spec.DW), 5)
 
     def test_model_specific_arguments(self):

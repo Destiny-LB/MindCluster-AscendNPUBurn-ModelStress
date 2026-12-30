@@ -63,9 +63,10 @@ class OfflineTests(unittest.TestCase):
         change(rows)
         f.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
 
-    def test_norm1_digest_and_precision(self):
+    def test_branch_gradient_digests_and_precision(self):
         target = self.report('other')
-        for key in ('d_norm1_input_fp32', 'd_norm1_input'):
+        for key in ('d_norm1_input_fp32', 'd_norm1_input', 'd_norm2_input_fp32', 'd_norm2_input',
+                    'd_silu', 'd_shared_silu'):
             with self.subTest(key=key):
                 def change(rows):
                     rows[0]['outputs'][key]['sha256'] = 'b' * 64
@@ -74,10 +75,13 @@ class OfflineTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'MISMATCH')
                 self.assertEqual(result['targets'][0]['cases'][0]['keys'], [key])
                 self.edit(target, lambda rows: rows[0]['outputs'][key].update(sha256='a' * 64))
-        self.edit(target, lambda rows: rows[0]['outputs'].update(d_norm1_input_fp32=tensor()))
-        result = offline.evaluate(self.ref, [target])
-        self.assertEqual(result['status'], 'INCONCLUSIVE')
-        self.assertIn('d_norm1_input_fp32', result['targets'][0]['error'])
+        for key in ('d_norm1_input_fp32', 'd_norm2_input_fp32'):
+            with self.subTest(wrong_dtype=key):
+                self.edit(target, lambda rows: rows[0]['outputs'][key].update(dtype='torch.bfloat16'))
+                result = offline.evaluate(self.ref, [target])
+                self.assertEqual(result['status'], 'INCONCLUSIVE')
+                self.assertIn(key, result['targets'][0]['error'])
+                self.edit(target, lambda rows: rows[0]['outputs'][key].update(dtype='torch.float32'))
 
     def test_router_score_digest_and_precision(self):
         target = self.report('other')
@@ -181,7 +185,7 @@ class WriterTests(unittest.TestCase):
             else:
                 self.assertEqual((code, summary['digests']['cases']), (0, 1))
                 row = offline.read(folder / 'digests.jsonl')
-                self.assertEqual((len(row['inputs']), len(row['outputs'])), (9, 26))
+                self.assertEqual((len(row['inputs']), len(row['outputs'])), (9, 28))
                 self.assertEqual(row['run_id'], summary['run_id'])
 
     def test_collection_default(self):
