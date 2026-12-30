@@ -62,7 +62,7 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     stats = info['by_model'][report.context['model']]
     report.event('INIT')
     setup_start = time.monotonic()
-    model = spec.Model(t, seed, **case.params)
+    model = spec.build(t, seed, **case.params)
     model.run()
     gold, pair = establish_reference(spec, model, report)
     setup_s = time.monotonic() - setup_start
@@ -75,12 +75,10 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         return 'MISMATCH'
     if report.digests is not None:
         report.digests.start(spec, model, gold, pair, report.context)
-    metadata = {}
-    if hasattr(spec, 'blocks'):
-        metadata = dict(parameters=sum(w.numel() for w in model.weights),
-                        reference_bytes=sum(v.numel() * v.element_size() for v in gold.values()),
-                        loss=gold['loss'].item(), blocks=len(spec.blocks))
-    report.event('READY', reference_runs=2 if pair == 'AB' else 3, pair=pair, setup_s=setup_s, **metadata)
+    report.event('READY', reference_runs=2 if pair == 'AB' else 3, pair=pair, setup_s=setup_s,
+                 parameters=sum(w.numel() for w in model.weights),
+                 reference_bytes=sum(v.numel() * v.element_size() for v in gold.values()),
+                 loss=gold['loss'].item(), blocks=len(spec.blocks))
     prev = info['measured_s']
     model_prev = stats['measured_s']
     start = time.monotonic()
@@ -128,13 +126,12 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
             tick = time.monotonic()
     info['cases'] += 1
     stats['cases'] += 1
-    rates = {}
-    if metadata and elapsed > 0:
-        rates = dict(tokens_per_s=t * steps / elapsed, blocks_per_s=metadata['blocks'] * steps / elapsed)
     report.event('CASE_DONE', case_steps=steps, case_reference_errors=int(pair != 'AB'),
                  case_errors=case_errors, case_error_rate=case_errors / steps, max_error_streak=max_streak,
                  checkpoint_errors=dict(checkpoint_errors),
                  error_signatures=[dict(keys=list(keys), count=n) for keys, n in signatures.most_common()],
                  elapsed_s=round(elapsed, 3),
-                 ms_per_step=round(1000 * elapsed / steps, 3), errors=info['errors'], **rates)
+                 ms_per_step=round(1000 * elapsed / steps, 3), errors=info['errors'],
+                 tokens_per_s=t * steps / elapsed if elapsed else None,
+                 blocks_per_s=len(spec.blocks) * steps / elapsed if elapsed else None)
     return None

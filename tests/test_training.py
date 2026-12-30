@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from sdc_lab import digests, offline, runner
 from sdc_lab.compare import differences, mismatch_details, nonfinite_keys
-from sdc_lab.models import TRAINING_MODELS, _attention
+from sdc_lab.models import MODELS, _attention, _mla, _moe
 from sdc_lab.models.training import Geometry, LanguageModel, Runtime, TrainingSpec
 
 try:
@@ -64,37 +64,50 @@ def tiny(name, dtype=None, tokens=20, seed=17):
 
 
 class PlanTests(unittest.TestCase):
-    def test_list_models_by_workload(self):
-        for flags, expected in [([], list(TRAINING_MODELS)), (['--workload', 'block'],
-                               ['simplified_dense', 'simplified_qwen3', 'simplified_ds3'])]:
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exit_status:
-                runner.parse(flags + ['--list-models'])
-            self.assertEqual(exit_status.exception.code, 0)
-            self.assertEqual(output.getvalue().splitlines(), expected)
+    def test_three_training_models(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exit_status:
+            runner.parse(['--list-models'])
+        self.assertEqual(exit_status.exception.code, 0)
+        self.assertEqual(output.getvalue().splitlines(), ['dense', 'mla_moe', 'hybrid_moe'])
+        for name, count in [('dense', 36), ('mla_moe', 53), ('hybrid_moe', 90)]:
+            spec = MODELS[name]
+            self.assertEqual(len(set(spec.KEYS)), count)
+            self.assertTrue({'embed', 'logits', 'loss', 'dWemb', 'dWnorm', 'dWlm'} <= set(spec.KEYS))
+            self.assertEqual(spec.describe()['objective'], 'next_token')
 
-    def test_default_and_legacy(self):
+    def test_defaults(self):
         args = runner.parse([])
-        self.assertEqual((args.workload, args.model, args.duration), ('comprehensive', 'dense', None))
-        self.assertEqual([(j.case.tokens, j.case.seed) for j in args.plan], [(2048, 35017), (2048, 35041)])
+        self.assertEqual((args.model, args.case_duration, args.duration), ('dense', 60, None))
+        self.assertEqual([(j.tokens, j.seed) for j in args.plan], [(2048, 35017), (2048, 35041)])
+        full = runner.parse(['--model', 'all'])
+        self.assertEqual([j.model for j in full.plan], list(MODELS) * 2)
+        self.assertEqual([j.seed for j in full.plan], [35017] * 3 + [35041] * 3)
         smoke = runner.parse(['--model', 'all', '--smoke'])
-        self.assertEqual([j.model for j in smoke.plan], ['dense', 'mla_moe', 'hybrid_moe'])
-        self.assertEqual({j.case.tokens for j in smoke.plan}, {512})
-        self.assertEqual(runner.parse(['--model', 'simplified_dense']).workload, 'block')
-        old = runner.parse(['--model', 'all', '--suite', 'coverage'])
-        self.assertEqual((old.workload, len(old.plan)), ('block', 88))
+        self.assertEqual([j.model for j in smoke.plan], list(MODELS))
+        self.assertEqual({(j.tokens, j.seed) for j in smoke.plan}, {(512, 35003)})
 
-    def test_invalid_workloads(self):
-        for flags in ('--workload block --model dense', '--model dense simplified_qwen3',
-                      '--workload comprehensive --suite coverage', '--model hybrid_moe --ffn-width 6144',
-                      '--model dense --topk 4', '--model hybrid_moe --seq-length 127',
-                      '--model mla_moe --experts 8', '--workload enhanced'):
+    def test_custom_moe_plan(self):
+        args = runner.parse(['--model', 'hybrid_moe', 'mla_moe', '--experts', '32', '64',
+                             '--topk', '2', '8', '--expert-width', '1024', '--seed', '0'])
+        self.assertEqual([j.model for j in args.plan], ['hybrid_moe', 'mla_moe'] * 4)
+        self.assertEqual([(j.params['experts'], j.params['topk']) for j in args.plan[::2]],
+                         [(32, 2), (32, 8), (64, 2), (64, 8)])
+        self.assertEqual({j.params['expert_width'] for j in args.plan}, {1024})
+
+    def test_invalid_arguments(self):
+        for flags in ('--model all dense', '--model dense dense', '--model unknown',
+                      '--model hybrid_moe --ffn-width 6144', '--model dense --topk 4',
+                      '--model hybrid_moe --seq-length 127', '--model mla_moe --experts 8',
+                      '--model all --expert-width 512', '--model mla_moe --topk 0',
+                      '--model dense --ffn-width 0', '--case-duration 0', '--duration -1',
+                      '--seed -1', '--seed 9223372036854775808', '--device -1'):
             with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 runner.parse(flags.split())
 
     def test_no_implicit_backend(self):
         with self.assertRaisesRegex(RuntimeError, 'NPU setup'):
-            TrainingSpec('dense', TINY).Model(20, 42, ffn_width=64)
+            TrainingSpec('dense', TINY).build(20, 42, ffn_width=64)
 
     def test_short_budget_is_not_full_coverage(self):
         args = runner.parse(['--model', 'all', '--duration', '1', '--no-digest'])
@@ -125,8 +138,8 @@ class TrainingTests(unittest.TestCase):
 
         rt = Runtime('meta', torch.bfloat16, Shapes, Shapes)
         with torch.device('meta'):
-            for name, spec in TRAINING_MODELS.items():
-                for length in (*spec.LENGTHS, *spec.EXTRA_LENGTHS):
+            for name, spec in MODELS.items():
+                for length in spec.LENGTHS:
                     with self.subTest(model=name, length=length):
                         params = {k: max(allowed) if length == 4096 else default
                                   for k, (default, allowed) in spec.PARAMETERS.items()}
@@ -151,7 +164,7 @@ class TrainingTests(unittest.TestCase):
             stack.enter_context(patch.object(torch, 'npu', MagicMock(), create=True))
             stack.enter_context(patch.object(digests, 'runtime_versions', return_value=dict(cann='test', driver='test')))
             env = dict(missing_ops=[], torch='cpu', torch_npu='mock', device_name='CPU-test')
-            for name, spec in TRAINING_MODELS.items():
+            for name, spec in MODELS.items():
                 _, model = tiny(name)
                 params = {k: (v, (v,)) for k, v in model.params.items()}
                 stack.enter_context(patch.multiple(spec, runtime=model.runtime, shape=TINY, PARAMETERS=params,
@@ -165,6 +178,7 @@ class TrainingTests(unittest.TestCase):
                 path, = out.iterdir()
                 summary = offline.read(path / 'summary.json')
                 self.assertEqual((summary['steps'], summary['digests']['cases']), (9, 3))
+                self.assertEqual(summary['checkpoints'], {name: spec.KEYS for name, spec in MODELS.items()})
                 rows = [json.loads(v) for v in (path / 'events.jsonl').read_text().splitlines()]
                 self.assertEqual([r['blocks'] for r in rows if r['kind'] == 'READY'], [1, 1, 2])
                 self.assertEqual(len([r for r in rows if r.get('blocks_per_s', 0) > 0]), 3)
@@ -180,8 +194,8 @@ class TrainingTests(unittest.TestCase):
             f.write_text(''.join(json.dumps(r) + '\n' for r in rows))
             self.assertEqual(offline.evaluate(ref, [target])['status'], 'INCONCLUSIVE')
 
-    def test_full_backward_and_replay(self):
-        for name in TRAINING_MODELS:
+    def test_full_backward_and_repeatability(self):
+        for name in MODELS:
             with self.subTest(name=name):
                 spec, model = tiny(name)
                 before = [v.detach().clone() for v in model.weights]
@@ -209,7 +223,7 @@ class TrainingTests(unittest.TestCase):
                 self.assertEqual(detail['first']['expected'], str(a['loss'].item()))
 
     def test_embedding_accumulates_repeated_ids(self):
-        for name in TRAINING_MODELS:
+        for name in MODELS:
             with self.subTest(name=name):
                 spec, model = tiny(name, torch.float32)
                 a = model.run()
@@ -222,7 +236,7 @@ class TrainingTests(unittest.TestCase):
                 torch.testing.assert_close(a['dWlm'], a['dlogits'].T @ a['final'])
 
     def test_causal_and_reproducible(self):
-        for name in TRAINING_MODELS:
+        for name in MODELS:
             with self.subTest(name=name):
                 _, a = tiny(name)
                 spec, b = tiny(name)
@@ -232,6 +246,37 @@ class TrainingTests(unittest.TestCase):
                 got = b.run()
                 self.assertTrue(torch.equal(ref['logits'][:13], got['logits'][:13]))
                 self.assertFalse(torch.equal(ref['logits'][13:], got['logits'][13:]))
+
+    def test_group_selection_and_unbiased_gradients(self):
+        # The largest score loses on top-two sum. Bias qualifies group 3,
+        # but has no effect on the mixture weights after selection.
+        scores = torch.full((1, 64), .01)
+        selected = [0, 1, 8, 9, 16, 17, 24, 25]
+        scores[0, selected + [32]] = torch.tensor([.90, .89, .80, .79, .70, .69, .40, .39, .99])
+        logits = scores.logit().requires_grad_()
+        bias = torch.zeros(64)
+        bias[24:26] = .20
+        prob, ids = _moe.route(logits, bias, 8)
+        self.assertEqual(ids.tolist(), [selected])
+        expected = scores[:, selected]
+        torch.testing.assert_close(prob, 2.5 * expected / expected.sum())
+        (prob * torch.arange(8)).sum().backward()
+        self.assertEqual(logits.grad[0].nonzero().flatten().tolist(), selected)
+
+    def test_routing_across_expert_counts(self):
+        for experts in (32, 64):
+            logits = torch.linspace(-2., 2., experts).expand(3, -1)
+            for k in (2, 4, 8):
+                weights, ids = _moe.route(logits, torch.zeros(experts), k)
+                self.assertEqual(ids.shape, (3, k))
+                self.assertEqual(ids[0].tolist(), list(range(experts-1, experts-k-1, -1)))
+                torch.testing.assert_close(weights.sum(-1), torch.full((3,), _moe.ROUTE_SCALE))
+
+    def test_mla_rotary_pairs(self):
+        x = torch.arange(MODELS['mla_moe'].shape.rotary).float().view(1, 1, 1, -1)
+        y = _mla.rotate_pairs(x, torch.tensor(0.), torch.tensor(1.))
+        torch.testing.assert_close(y[..., ::2], -x[..., 1::2])
+        torch.testing.assert_close(y[..., 1::2], x[..., ::2])
 
     def test_linear_against_explicit_causal_attention_and_gradient(self):
         gen = torch.Generator().manual_seed(91)
@@ -270,10 +315,10 @@ class TrainingTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv('TRAINING_TEST_DEVICE'), 'Set TRAINING_TEST_DEVICE for NPU verification')
     def test_native_training(self):
-        for spec in TRAINING_MODELS.values():
+        for spec in MODELS.values():
             self.assertEqual(spec.setup(int(os.environ['TRAINING_TEST_DEVICE']))['missing_ops'], [])
             params = {k: v[0] for k, v in spec.PARAMETERS.items()}
-            model = spec.Model(spec.SMOKE_LENGTH, spec.SMOKE_SEED, **params)
+            model = spec.build(spec.SMOKE_LENGTH, spec.SMOKE_SEED, **params)
             ref = model.run()
             self.assertEqual(nonfinite_keys(spec.KEYS, ref), [])
             self.assertEqual(differences(spec, ref, model.run()), [])

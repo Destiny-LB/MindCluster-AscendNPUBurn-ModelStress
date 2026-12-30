@@ -12,36 +12,46 @@ from sdc_lab import execution, runner
 
 
 class Example:
+    name = 'example'
     LENGTHS = (16, 32)
+    DEFAULT_LENGTH = 16
+    SEEDS = (7,)
+    SMOKE_SEED = 3
+    PARAMETERS = {}
+    blocks = ('example',)
     SMOKE_LENGTH = 16
-    KEYS = ['value']
+    KEYS = ['loss']
     DW = []
 
     @staticmethod
     def setup(index):
         return {'missing_ops': []}
 
+    @staticmethod
+    def describe():
+        return dict(checkpoints=1)
+
+    @staticmethod
+    def build(tokens, seed):
+        return Example.Model(tokens + seed)
+
     class Model:
-        def __init__(self, tokens, seed):
-            self.value = tokens + seed
+        weights = ()
+
+        def __init__(self, value):
+            self.loss = MagicMock()
+            self.loss.item.return_value = value
+            self.loss.numel.return_value = 1
+            self.loss.element_size.return_value = 4
 
         def run(self):
-            return {'value': self.value}
+            return {'loss': self.loss}
 
 
 class RunnerTests(unittest.TestCase):
-    def test_qwen_defaults(self):
-        args = runner.parse(['--workload', 'block'])
-        spec = runner.MODELS[args.model]
-        self.assertEqual(args.model, 'simplified_qwen3')
-        self.assertEqual(args.seq_length, [128, 512, 2048, 4096])
-        self.assertEqual(args.seed, [2123, 2124])
-        self.assertEqual(len(set(spec.KEYS)), 26)
-        self.assertEqual(len(spec.DW), 5)
-
     def test_model_specific_arguments(self):
         with patch.dict(runner.MODELS, example=Example):
-            self.assertEqual(runner.parse(['--model', 'example', '--smoke']).seq_length, [16])
+            self.assertEqual(runner.parse(['--model', 'example', '--smoke']).plan[0].tokens, 16)
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 runner.parse(['--model', 'example', '--seq-length', '512'])
 
@@ -52,22 +62,39 @@ class RunnerTests(unittest.TestCase):
                 'main.py', '--no-digest', '--output', tmp, '--model', 'example', *(['--smoke'] if smoke else []), *extra]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             invalid = stack.enter_context(patch.object(execution, 'nonfinite_keys'))
-            invalid.side_effect = lambda *_: ['value'] if invalid.call_count in nonfinite else []
+            invalid.side_effect = lambda *_: ['loss'] if invalid.call_count in nonfinite else []
             stack.enter_context(patch.object(execution, 'mismatch_details', return_value={}))
             diffs = stack.enter_context(patch.object(execution, 'differences', return_value=[]))
-            diffs.side_effect = lambda *_: ['value'] if diffs.call_count in hits else []
+            diffs.side_effect = lambda *_: ['loss'] if diffs.call_count in hits else []
             code = runner.main()
             report, = Path(tmp).glob('example_*/summary.json')
             events = report.with_name('events.jsonl').read_text(encoding='utf-8')
             return code, json.loads(report.read_text(encoding='utf-8')), [
                 json.loads(line) for line in events.splitlines()]
 
-    def test_second_model_rotation(self):
+    def test_length_and_seed_product(self):
         code, summary, events = self.simulate(extra=['--seq-length', '16', '32', '--seed', '3', '5'])
         self.assertEqual((code, summary['model'], summary['steps']), (0, 'example', 12))
         self.assertEqual([e['case'] for e in events if e['kind'] == 'CASE_DONE'], [1, 2, 3, 4])
         self.assertEqual([(e['tokens'], e['seed']) for e in events if e['kind'] == 'CASE_DONE'],
                          [(16, 3), (16, 5), (32, 3), (32, 5)])
+
+    def test_shared_budget_and_repeated_plan(self):
+        for extra, expected, status in [([], [10]*6, 'PASS'), (['--duration', '23'], [10, 10, 3], 'PARTIAL'),
+                                        (['--duration', '61'], [10]*6 + [1], 'PASS')]:
+            args = runner.parse(['--model', 'all', '--case-duration', '10', '--no-digest', *extra])
+            report = MagicMock(args=args, info=dict(measured_s=0, cases=0, skipped_cases=0, total_errors=0),
+                               digests=None)
+            calls = []
+
+            def measure(spec, job, output, **kwargs):
+                calls.append(kwargs['seconds'])
+                output.info['measured_s'] += kwargs['seconds']
+                output.info['cases'] += 1
+
+            with patch.object(runner, 'run_case', side_effect=measure):
+                self.assertEqual(runner.run_plan(report), status)
+            self.assertEqual(calls, expected)
 
     def test_each_model_binds_requested_device(self):
         for name, spec in runner.MODELS.items():
@@ -92,7 +119,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(events[-1]['kind'], 'END')
 
     def test_clean_pair_needs_no_third_candidate(self):
-        with patch.object(Example.Model, 'run', return_value={'value': 1}) as run:
+        with patch.object(Example.Model, 'run', return_value=Example.Model(1).run()) as run:
             code, summary, events = self.simulate()
         self.assertEqual(run.call_count, 1 + 2 + 3)  # warmup, reference, smoke
         self.assertEqual((code, summary['total_errors']), (0, 0))
@@ -126,7 +153,8 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(next(e['pair'] for e in events if e['kind']=='REFERENCE_ARBITRATION'))
 
     def test_unmeasurable_timed_plan_ends_after_one_cycle(self):
-        code, s, events = self.simulate(hits=range(1, 7), extra=['--duration', '1', '--seed', '7'], smoke=False)
+        code, s, events = self.simulate(hits=range(1, 7), smoke=False,
+                                        extra=['--duration', '1', '--seq-length', '16', '32', '--seed', '7'])
         self.assertEqual((code, s['steps'], s['skipped_cases'], s['measured_s']), (3, 0, 2, 0))
         self.assertEqual(events[-2]['kind'], 'NO_MEASURABLE_CASES')
 
@@ -147,7 +175,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(events[-2]['case_error_rate'], 1 / 3)
 
     def test_repeated_mismatches_continue_and_reset_per_case(self):
-        with patch.object(Example.Model, 'run', return_value={'value': 1}) as run:
+        with patch.object(Example.Model, 'run', return_value=Example.Model(1).run()) as run:
             code, s, events = self.simulate(hits=[2, 3, 4, 6, 8], extra=['--seq-length', '16', '32'])
         self.assertEqual(run.call_count, 2 * (1 + 2 + 3))
         self.assertEqual((code, s['cases'], s['steps'], s['errors']), (2, 2, 6, 5))
@@ -156,10 +184,10 @@ class RunnerTests(unittest.TestCase):
         done = [e for e in events if e['kind']=='CASE_DONE']
         self.assertEqual([e['case_errors'] for e in done], [3, 2])
         self.assertEqual([e['max_error_streak'] for e in done], [3, 1])
-        self.assertEqual(done[1]['checkpoint_errors'], {'value': 2})
+        self.assertEqual(done[1]['checkpoint_errors'], {'loss': 2})
 
     def test_explicit_stop_after_first_detail(self):
-        with patch.object(Example.Model, 'run', return_value={'value': 1}) as run:
+        with patch.object(Example.Model, 'run', return_value=Example.Model(1).run()) as run:
             code, s, events = self.simulate(hits=[3], extra=['--stop-on-error'])
         self.assertEqual((code, run.call_count, s['steps'], s['errors']), (2, 5, 2, 1))
         self.assertEqual([e['kind'] for e in events[-3:]], ['MISMATCH', 'DETAIL', 'END'])
@@ -167,7 +195,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_high_error_rate_does_not_multiply_work_or_log_volume(self):
         # Simulate 10,000 steps at 1 ms per run, every fifth step clean.
-        with patch.object(Example.Model, 'run', return_value={'value': 1}) as run, \
+        with patch.object(Example.Model, 'run', return_value=Example.Model(1).run()) as run, \
                 patch.object(execution, 'time') as clock:
             clock.monotonic.side_effect = lambda: max(0, run.call_count - 3) / 1000
             hits = {i+1 for i in range(1, 10001) if i % 5}
@@ -178,4 +206,4 @@ class RunnerTests(unittest.TestCase):
                          ['ENV', 'INIT', 'READY', 'MISMATCH', 'DETAIL', 'CASE_DONE', 'END'])
         self.assertEqual(events[-2]['max_error_streak'], 4)
         self.assertEqual(events[-2]['case_error_rate'], 0.8)
-        self.assertEqual(events[-2]['checkpoint_errors'], {'value': 8000})
+        self.assertEqual(events[-2]['checkpoint_errors'], {'loss': 8000})

@@ -7,13 +7,22 @@ from pathlib import Path
 import re
 import sys
 
-from .cases import SUITES, _unique_keys
-from .models import MODELS, TRAINING_MODELS
+from .cases import expand
+from .models import MODELS
 
 
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def _unique_keys(pairs):
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError('Duplicate JSON key %r' % k)
+        obj[k] = v
+    return obj
 
 
 def load_json(text):
@@ -25,13 +34,11 @@ def read(path):
 
 
 def identity(job):
-    """The slot records execution order, not case identity."""
     spec = MODELS[job['model']]
-    params = {'tokens', 'seed', *spec.PARAMETERS}
-    require(set(job) == params | {'model', 'round', 'slot'}, 'Invalid plan fields')
-    require(all(type(job[k]) is int for k in params | {'round', 'slot'}), 'Invalid case parameters')
-    require(job['round'] > 0 and job['slot'] > 0 and job['tokens'] > 0, 'Invalid plan position')
-    return tuple(sorted((k, v) for k, v in job.items() if k != 'slot'))
+    require(set(job) == {'model', 'tokens', 'seed', *spec.PARAMETERS}, 'Invalid plan fields')
+    params = {k: [job[k]] for k in spec.PARAMETERS}
+    expand(spec, [job['tokens']], [job['seed']], **params)
+    return tuple(sorted(job.items()))
 
 
 def check_tensors(tensors, expected):
@@ -54,26 +61,18 @@ class Snapshot:
         self.run_id = summary['run_id']
         require(re.fullmatch('[0-9a-f]{32}', self.run_id), 'Invalid report identity')
         self.label = summary['args'].get('label', '')
-        self.suite = summary['args']['suite']
-        require(self.suite in (None, *SUITES), 'Unknown suite')
         self.env = {k: summary['env'][k] for k in ('arch', 'python', 'device_name', 'torch', 'torch_npu')}
         self.env.update({k: meta[k] for k in ('driver', 'cann', 'models_sha256')})
         require(all(isinstance(v, str) and v for v in self.env.values()), 'Incomplete runtime metadata')
         require(meta['algorithm'] == 'sha256', 'Unknown digest algorithm')
         plan = read(path / 'plan.json')
         require(isinstance(plan, list) and plan and len(plan) == summary['planned_cases'], 'Invalid plan')
-        self.plan = Counter(identity(job) for job in plan)
-        require(set(summary['args']['models']) == {job['model'] for job in plan}, 'Model list differs from plan')
-        # Old block reports predate workload metadata. A training report must
-        # identify the exact architecture, including its checkpoint layout.
+        identities = [identity(job) for job in plan]
+        self.plan = Counter(identities)
         names = set(summary['args']['models'])
-        training = names.intersection(TRAINING_MODELS)
-        workload = summary['args'].get('workload', 'block')
-        require(workload == ('comprehensive' if training else 'block'), 'Wrong workload')
-        if training:
-            require(training == names and self.suite is None, 'Mixed training and block workloads')
-            require(summary['args'].get('training') == {n: TRAINING_MODELS[n].describe() for n in names},
-                    'Training configuration does not match model definitions')
+        require(names == {job['model'] for job in plan}, 'Model list differs from plan')
+        require(summary['args']['training'] == {n: MODELS[n].describe() for n in names},
+                'Training configuration does not match model definitions')
         n = summary['cases']
         require(type(n) is int and n >= len(plan) and n == meta['cases'] and summary['steps'] >= n,
                 'Incomplete run or missing digests')
@@ -92,17 +91,15 @@ class Snapshot:
                 spec = MODELS[job['model']]
                 check_tensors(row['inputs'], [*spec.INPUTS, *('weight.' + k[1:] for k in spec.DW)])
                 check_tensors(row['outputs'], spec.KEYS)
-                fp32 = getattr(spec, 'FP32', ())
                 for key, tensor in row['outputs'].items():
-                    dtype = 'torch.float32' if key in fp32 else 'torch.bfloat16'
+                    dtype = 'torch.float32' if key in spec.FP32 else 'torch.bfloat16'
                     require(tensor['dtype'] == dtype, 'Unexpected checkpoint dtype: ' + key)
-                if training:
-                    require(row['outputs']['loss']['shape'] == [], 'Loss must be scalar')
-                    for key in ('token_ids', 'labels'):
-                        entry = row['inputs'][key]
-                        require(entry['dtype'] == 'torch.int64' and entry['shape'] == [job['tokens']],
-                                'Invalid training input: ' + key)
-                self.rows[identity(job)].append(row)
+                require(row['outputs']['loss']['shape'] == [], 'Loss must be scalar')
+                for key in ('token_ids', 'labels'):
+                    entry = row['inputs'][key]
+                    require(entry['dtype'] == 'torch.int64' and entry['shape'] == [job['tokens']],
+                            'Invalid training input: ' + key)
+                self.rows[identities[pos]].append(row)
         require(len(seen) == n, 'Incomplete digest file')
         self.counts = Counter({key: len(rows) for key, rows in self.rows.items()})
 
@@ -119,9 +116,9 @@ def order(row):
 def compare(ref, target):
     require(ref.run_id != target.run_id, 'Reference and target are the same run')
     env = {k: [v, target.env[k]] for k, v in ref.env.items() if v != target.env[k]}
-    if env or ref.suite != target.suite or ref.plan != target.plan or ref.counts != target.counts:
+    if env or ref.plan != target.plan or ref.counts != target.counts:
         return dict(status='INCOMPATIBLE', compared_cases=0, environment=env,
-                    suites=[ref.suite, target.suite], missing_plan=delta(ref.plan - target.plan),
+                    missing_plan=delta(ref.plan - target.plan),
                     extra_plan=delta(target.plan - ref.plan), missing=delta(ref.counts - target.counts),
                     extra=delta(target.counts - ref.counts))
 

@@ -6,13 +6,13 @@
 
 ## 先定位代码
 
-默认入口为配置 B 的端到端综合压测，模型为 `dense`、`mla_moe` 和 `hybrid_moe`。原 `simplified_*` 模型和 `--suite` 属于兼容的 Block 回放。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
+项目只运行固定权重的端到端模型综合压测，模型为 `dense`、`mla_moe` 和 `hybrid_moe`。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
 
 ## 先确定容器和卡
 
 1. 复用已有的 NPU 容器、CANN 初始化方式和支持 torch_npu 的 Python 解释器。查本机已有运行记录、`docker ps`、设备映射和 `npu-smi info`。只读核对容器的设备和挂载信息，避免导出含密钥的完整环境。
 2. 确认宿主机物理卡号、容器可见设备、`ASCEND_VISIBLE_DEVICES`、`ASCEND_RT_VISIBLE_DEVICES` 与 torch_npu 逻辑编号的对应关系。`--device` 只接受容器内逻辑编号。`--label` 仅用于记录物理卡。不得猜测目标为 0 号卡。若目标不唯一或正在跑其他任务，先报告缺失信息或占用情况，不替换目标卡、不终止其他任务。
-3. 部署时复制 `main.py` 文件以及 `sdc_lab/` 和 `cases/` 两个完整目录。优先用已有宿主机挂载目录。否则在宿主机进入仓库根目录，设 `C` 为确认的容器名，执行下列命令并记住 `WORK` 和 `OUT` 的值。
+3. 部署时复制 `main.py` 文件和完整的 `sdc_lab/` 目录。优先用已有宿主机挂载目录。否则在宿主机进入仓库根目录，设 `C` 为确认的容器名，执行下列命令并记住 `WORK` 和 `OUT` 的值。
 
 ```bash
 WORK=$(docker exec "${C:?}" mktemp -d /tmp/modelstress.XXXXXXXX)
@@ -20,10 +20,9 @@ OUT=$(mktemp -d "$PWD/npu-sdc-results.XXXXXXXX")
 printf 'container_work=%s host_output=%s\n' "$WORK" "$OUT"
 docker cp main.py "$C:$WORK/main.py"
 docker cp sdc_lab "$C:$WORK/sdc_lab"
-docker cp cases "$C:$WORK/cases"
 ```
 
-在容器内进入含 main.py 的目录，加载已有 CANN 环境。无需联网、安装包或下载权重。不要改驱动、改镜像、注入故障或修改比较规则。旧版 Block 用例库在 910B4 上做过前反向自比较验证。不能将旧结果作为新版综合压测或其他卡型的验证结果。
+在容器内进入含 main.py 的目录，加载已有 CANN 环境。无需联网、安装包或下载权重。不要改驱动、改镜像、注入故障或修改比较规则。
 
 ## 横向比较任务
 
@@ -33,56 +32,25 @@ docker cp cases "$C:$WORK/cases"
 python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --output "${RESULTS:-./results}"
 ```
 
-- 新的自比较默认保存 digests.jsonl，四线程异步采集全量输入和参考输出。取回报告时保持 summary.json、plan.json、digests.jsonl 和 events.jsonl 在原目录。采集前确认容器内能读取宿主机的驱动版本文件（默认 /usr/local/Ascend/driver/version.info，也可通过 ASCEND_DRIVER_HOME 指定目录）。核对 digests.cases、digests.collection_s 和 digests.wait_s。仅当用户明确要求关闭摘要时传 --no-digest。
-- 仅使用已自比较 PASS 且完整的报告。环境、模型源码、套件、轮次、各模型完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
+- 自比较默认保存 digests.jsonl，四线程异步采集全量输入和参考输出。取回报告时保持 summary.json、plan.json、digests.jsonl 和 events.jsonl 在原目录。采集前确认容器内能读取宿主机的驱动版本文件（默认 /usr/local/Ascend/driver/version.info，也可通过 ASCEND_DRIVER_HOME 指定目录）。核对 digests.cases、digests.collection_s 和 digests.wait_s。仅当用户明确要求关闭摘要时传 --no-digest。
+- 仅使用已自比较 PASS 且完整的报告。环境、模型源码、所选模型、完整参数与重复次数必须匹配，执行顺序和步数可以不同。缺少摘要或版本信息时报告具体缺项，禁止改写元数据来通过比较。
 - 读取独立的 compare_*/summary.json，逐目标列出标签、目录、状态和 compared_cases。MISMATCH 或 INPUT_MISMATCH（2）应逐组列出参数、双方用例编号和 keys。INCOMPATIBLE 或 INCONCLUSIVE（3）附缺失、多出项或错误原因。仅全部匹配时返回 PASS（0）。检查原始报告的自比较结论，不能把横向不一致直接认定为硬件故障。
 
 ## 运行综合压测
 
-综合压测是当前默认工作负载。确认容器逻辑编号 D 和物理卡标记 P，按委托选择模型。默认 `dense`，`--model all` 表示三类端到端模型。下例展示全模型冒烟。
+确认容器逻辑编号 D 和物理卡标记 P，按委托选择模型。同一张卡上顺序执行各组，记录命令、报告路径、退出码和最终状态。默认 `dense`，`--model all` 表示三类端到端模型。下例展示全模型冒烟。
 
 ```bash
-probe=("${PY:-python3}" -u main.py --workload comprehensive --model all --device "${D:?}" --label "physical-${P:?}" --output "${RESULTS:-./results}")
+probe=("${PY:-python3}" -u main.py --model all --device "${D:?}" --label "physical-${P:?}" --output "${RESULTS:-./results}")
 "${probe[@]}" --smoke --list-cases
 "${probe[@]}" --check-env
 ```
 
-仅在已委托冒烟且环境检查通过后执行 `"${probe[@]}" --smoke`。默认全部 3 组共测量 9 步，检查点数依次为 36、53、90。按实际计划核对组数、步数和每个模型的状态。查看 `args.training` 中的结构与精度，核对 `READY` 的参考损失、参数量与参考字节数，以及 `CASE_DONE` 的吞吐。不得把 CPU 小图或环境检查通过当作实机通过。
+仅在已委托冒烟且环境检查通过后执行 `"${probe[@]}" --smoke`。默认全部 3 组共测量 9 步，检查点数依次为 36、53、90。按实际计划核对组数、步数和每个模型的状态。冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，并逐模型核对 by_model。查看 `args.training` 中的结构与精度，核对 `READY` 的参考损失、参数量与参考字节数，以及 `CASE_DONE` 的吞吐。不得把 CPU 小图或环境检查通过当作实机通过。
 
 用户委托正式压测时先核对 `"${probe[@]}" --list-cases`，按要求配置时长，冒烟通过后再运行正式计划。默认三模型 6 组，每组 60 秒，有效时长合计约 6 分钟。总预算不足时 `PARTIAL`（3）表示尚未测齐全部计划，需列出未执行的组。保留原始报告，沿用下方异常处理和交付规则。
 
-## 运行旧版 Block 回放
-
-在容器内的 Bash 中设定逻辑编号 D、物理卡标记 P、Python 解释器 PY。记录每次命令、Report 路径、退出码和最终状态。一张卡上顺序执行，使用同一个入口调度多个模型。不得并发占用同一张卡。
-
-- 用户指定覆盖测试时使用 `coverage`，原始矩阵用 `baseline`，分轮巡检用 `rotation`。只要求原有手动压测时沿用下方手动模式。基准数据仅来自 910B4，目标机必须先验证。
-- 以下示例展示三个模型的覆盖集。按委托范围设置 models 和 selection 数组。仅测一个模型时，例如 `models=(simplified_ds3)`。全量轮换使用 `selection=(--suite rotation)`。指定轮次用 `selection=(--suite rotation --round 2)`。轮号仅支持 1、2、3。每轮都包含三个模型。跨进程巡检时记录已完成的轮号，按 1、2、3 循环显式指定。省略 `--round` 会执行全部三轮。
-- 运行指定套件时不要追加手动参数。如果缺少 cases 文件，先检查部署副本。不要通过删除套件参数或跳过不支持的配置获取 PASS。
-
-```bash
-export OMP_NUM_THREADS=2
-models=(all)
-selection=(--workload block --suite coverage)
-probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --label "physical-${P:?}" --output "${RESULTS:-./results}")
-"${probe[@]}" "${selection[@]}" --list-cases
-"${probe[@]}" "${selection[@]}" --check-env
-```
-
-确认计划与委托一致，且环境检查退出码为 0、状态为 ENV_OK。若只要求环境检查，在此结束。检查接口存在不能替代实际前反向验证。需冒烟时运行同一计划。
-
-```bash
-"${probe[@]}" "${selection[@]}" --smoke
-```
-
-核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，逐模型核对 by_model。全模型 baseline、coverage 和完整 rotation 分别为 24、88、171 组。轮换每轮 57 组（Dense 13、Qwen3 22、DS3 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。检查点数 Dense 26、DS3 43、Qwen3 26。三模型的 `d_norm1_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，其余为 BF16。检查 `d_norm1_input_fp32` 和 `d_norm1_input` 时，注意二者分别记录第一处 RMSNorm 反向在精度转换前后的分支梯度。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
-
-用户要求按用例库正式压测一遍时，冒烟通过后运行下列命令。`coverage` 默认每组 30 秒，全部 88 组有效测量 44 分钟（Dense 16 组，Qwen3 和 DS3 各 36 组）。`rotation` 默认每组 30 秒，全模型单轮有效测量 28 分 30 秒，完整三轮 85 分 30 秒。`baseline` 默认每组 30 秒，全部 24 组有效测量 12 分钟。只有用户另行指定单组时长时才追加 `--case-duration`。不要自动附加总时长。若明确指定总时长，追加 `--duration`，所有模型共享预算，可能截断最后一组或重复执行计划。核对实际完成的用例，不能将截短的测量描述为完整覆盖。
-
-```bash
-"${probe[@]}" "${selection[@]}"
-```
-
-旧版手动模式将 selection 换成带 `--workload block` 的手动参数。原单模型矩阵例为 `selection=(--workload block --seq-length 128 512 2048 4096 --seed 2123 2124)`。按上文检查环境、冒烟。手动正式压测默认总时长 3600 秒，每组 60 秒。Dense 可传 --ffn-width，MoE 可传 --experts、--topk、--expert-width，取值见 README。每次修改 models 后重新构造 probe。
+用户指定多模型或参数组合时，在 probe 中按需替换 `--model all` 或追加参数，支持的取值见 README。用 `--case-duration` 设置每组有效时长，用 `--duration` 设置全计划共享的总预算。预算可能截断末组或重复执行计划。按一遍完整计划执行时省略 `--duration`。
 
 有效测量时间不含初始化、参考建立和首次测量异常的取证时间。日志时间用 UTC。每组只在首次测量异常时详细取证，之后继续逐步全量比较并累计统计，不追加复算。用户要求首错即停时加 `--stop-on-error`。若超时、被中断或仍显示 RUNNING，按未完成处理。
 
@@ -103,7 +71,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 
 - 代码提交、模型名、目标卡及物理到逻辑映射、容器、运行环境、阶段状态。
 - 实际有效时长、完成组数、跳过组数 skipped_cases、参考异常组次 reference_errors、测量步数 steps、测量异常迭代数 errors、异常总数 total_errors（参考异常组次加测量异常迭代数）。区分冒烟与正式压测。
-- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、FFN 宽度或专家数、TopK 与路由专家宽度（expert_width）、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
+- 若有异常，给出首次异常时间、模型、case、cycle、Tokens、FFN 宽度或专家数、TopK 与路由专家宽度（expert_width）、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
 - 逐组读取 CASE_DONE 的 case_errors、case_error_rate、max_error_streak、checkpoint_errors 和 error_signatures。不要按 MISMATCH 日志条数计算异常步数，也不要把各检查点的次数相加作为异常步数。未完成时可用最近的 PROGRESS 报告阶段统计，注明采集时点。
-- 根据 error_signatures 中每组 keys 对应的 count 统计共现。DS3 重点分开统计 `d_swiglu`、`d_gmm1`、`dW1` 的共现及各自独立出现次数，另列共享专家和 MLA 路径。按每个 CASE_DONE 的 case_errors 与 case_steps 计算异常比例。只用测量异常计算异常率，未测用例不计算。相同种子在两个模型上不代表同一组权重和输入。
+- 根据 error_signatures 中每组 keys 对应的 count 统计共现。对 MoE 列出路由专家、共享专家和注意力路径的异常，Hybrid-MoE 区分线性层与稀疏层。按每个 CASE_DONE 的 case_errors 与 case_steps 计算异常比例。只用测量异常计算异常率，未测用例不计算。相同种子在两个模型上不代表同一组权重和输入。
 - 结果在宿主机的绝对路径。如受阻，附关键报错与仍缺的信息。

@@ -1,25 +1,5 @@
-"""MLA and shared/routed experts for block replay and token-to-loss training."""
+"""Multi-head latent attention with compressed Q and KV projections."""
 from ._common import rms_norm
-
-GROUPS, ACTIVE_GROUPS = 8, 4
-ROUTE_SCALE = 2.5
-
-
-def route(logits, bias, topk, *, capture=None):
-    """Select groups by top-two sum. Bias changes eligibility, never mixture weights."""
-    import torch
-    scores = logits.float().sigmoid()
-    if capture is not None:
-        capture('router_scores', scores)
-    grouped = (scores.detach() + bias).reshape(-1, GROUPS, logits.shape[-1] // GROUPS)
-    quality = grouped.topk(2, dim=-1).values.sum(-1)
-    chosen = quality.topk(ACTIVE_GROUPS, dim=-1).indices
-    active = torch.zeros_like(quality).scatter_(1, chosen, 1.)
-    candidates = grouped.masked_fill(active.unsqueeze(-1) == 0, float('-inf'))
-    ids = candidates.flatten(1).topk(topk, dim=-1).indices
-    values = scores.gather(1, ids)
-    weights = values / values.sum(-1, keepdim=True).clamp_min(1e-20)
-    return (weights * ROUTE_SCALE).to(logits.dtype), ids
 
 
 def rotate_pairs(x, cos, sin):
@@ -28,9 +8,9 @@ def rotate_pairs(x, cos, sin):
     return torch.stack((a * cos - b * sin, b * cos + a * sin), -1).flatten(-2)
 
 
-def attention(x, weights, capture, heads, cos, sin, mask, tn):
+def attention(x, w, capture, heads, cos, sin, mask, tn):
     import torch
-    qa, qb, kva, kvb, wo = weights
+    qa, qb, kva, kvb, wo = w['qa'], w['qb'], w['kva'], w['kvb'], w['o']
     tokens, rank = x.size(0), kvb.size(0)
     qk, value = qb.size(1) // heads, wo.size(0) // heads
     rot = kva.size(1) - rank
@@ -50,22 +30,3 @@ def attention(x, weights, capture, heads, cos, sin, mask, tn):
     ctx = tn.npu_fusion_attention(q, k, padded, heads, 'BNSD', atten_mask=mask,
                                   scale=qk ** -.5, keep_prob=1., next_tockens=0)[0]
     return capture('proj', ctx[..., :value].transpose(1, 2).reshape(tokens, heads * value) @ wo)
-
-
-def experts(u, weights, capture, bias, topk, tn, gmm):
-    import torch
-    wr, w1, w2, ws1, ws2 = weights
-    p, ids = route(capture('router', u @ wr), bias, topk, capture=capture)
-    # Report integer IDs exactly (up to 256 experts). Dispatch with the original indices.
-    capture('ids', ids.to(u.dtype))
-    p = capture('prob', p)
-    z, idx = tn.npu_moe_token_permute(u, ids.int())
-    ordered = ids.flatten().sort().values.int()
-    groups = tn.npu_moe_compute_expert_tokens(ordered, w1.size(0)).long()
-    gate, up = capture('gmm1', gmm.apply(z, w1, groups)).chunk(2, -1)
-    act = capture('swiglu', torch.nn.functional.silu(gate) * up)
-    y = capture('expert', gmm.apply(act, w2, groups))
-    routed = capture('combine', tn.npu_moe_token_unpermute(y, idx, probs=p))
-    gate, up = capture('shared_gate', u @ ws1).chunk(2, -1)
-    shared = capture('shared', (torch.nn.functional.silu(gate) * up) @ ws2)
-    return routed + shared

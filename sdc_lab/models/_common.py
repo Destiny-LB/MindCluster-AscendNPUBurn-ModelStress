@@ -54,13 +54,3 @@ class Checkpoints:
         # also include the residual gradient added by the other consumer.
         branch = self('norm2_input', h.view_as(h))
         return self('norm2', rms_norm(branch, dtype))
-
-    def finish(self, torch, out, dy, x, weights, dw_names):
-        if len(weights) != len(dw_names):
-            raise ValueError('Weight gradient names must match model weights')
-        grads = torch.autograd.grad(out, (x,) + weights, dy)
-        self.values.update(zip(['dx'] + dw_names, grads))
-        expected = set(self.forward + self.backward + dw_names)
-        if self.values.keys() != expected:
-            raise RuntimeError('Unexpected checkpoint set: %s' % (expected ^ self.values.keys()))
-        return self.values

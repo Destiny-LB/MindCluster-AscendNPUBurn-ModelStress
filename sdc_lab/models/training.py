@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from . import _attention, _mla
 from ._common import Checkpoints, init_npu, rms_norm
-from ._moe import init_moe
+from ._moe import experts, init_moe
 
 
 @dataclass(frozen=True)
@@ -29,7 +29,6 @@ HYBRID = Geometry(dim=64)
 LAYOUTS = {'dense': ('gqa',), 'mla_moe': ('mla',), 'hybrid_moe': ('linear', 'sparse')}
 DENSE_PARAMS = {'ffn_width': (6144, (4096, 6144, 8192))}
 MOE_PARAMS = {'experts': (64, (32, 64)), 'expert_width': (512, (512, 1024)), 'topk': (4, (2, 4, 8))}
-EXPERT_WEIGHTS = ('r', '1', '2', 's1', 's2')
 
 
 def weight_shapes(kind, p, params):
@@ -48,8 +47,8 @@ def weight_shapes(kind, p, params):
     else:
         weights = dict(qkv=(h, 3*d), o=(d, h))
     e, width = params['experts'], params['expert_width']
-    weights.update(zip(EXPERT_WEIGHTS, ((h, e), (e, h, 2*width), (e, width, h),
-                                        (h, 2*width), (width, h))))
+    weights.update({'r': (h, e), '1': (e, h, 2*width), '2': (e, width, h),
+                    's1': (h, 2*width), 's2': (width, h)})
     return weights
 
 
@@ -84,9 +83,9 @@ class Block:
 
 
 class TrainingSpec:
-    """The same contract as a replay model, with a complete loss and no optimizer."""
-    LENGTHS = (2048,)
-    EXTRA_LENGTHS = (512, 1024, 4096)
+    """Geometry, input parameters and checkpoints for a fixed-weight language model."""
+    LENGTHS = (512, 1024, 2048, 4096)
+    DEFAULT_LENGTH = 2048
     SMOKE_LENGTH = 512
     SEEDS = (35017, 35041)
     SMOKE_SEED = 35003
@@ -137,7 +136,7 @@ class TrainingSpec:
             self.runtime = Runtime(device, dtype, tn, gmm)
         return env
 
-    def Model(self, tokens, seed, **params):
+    def build(self, tokens, seed, **params):
         if self.runtime is None:
             raise RuntimeError('Training model requires successful NPU setup')
         return LanguageModel(self, self.runtime, tokens, seed, params)
@@ -197,8 +196,7 @@ class LanguageModel:
         if block.kind == 'gqa':
             proj = _attention.gated_gqa(u, w, capture, p, self.cos, self.sin, self.mask, rt.tn)
         elif block.kind == 'mla':
-            proj = _mla.attention(u, [w[k] for k in ('qa', 'qb', 'kva', 'kvb', 'o')],
-                                  capture, p.heads, self.cos, self.sin, self.mask, rt.tn)
+            proj = _mla.attention(u, w, capture, p.heads, self.cos, self.sin, self.mask, rt.tn)
         else:
             proj = _attention.chunk_attention(block.kind, u, w, capture, p, self.mask)
         h = capture('residual', x + proj)
@@ -208,8 +206,7 @@ class LanguageModel:
             y = capture('act', torch.nn.functional.silu(gate) * up) @ w['down']
         else:
             bias = getattr(self, 'bias_' + block.kind)
-            y = _mla.experts(u, [w[k] for k in EXPERT_WEIGHTS], capture, bias,
-                             self.params['topk'], rt.tn, rt.gmm)
+            y = experts(u, w, capture, bias, self.params['topk'], rt.tn, rt.gmm)
         return capture('out', h + y)
 
     def run(self):

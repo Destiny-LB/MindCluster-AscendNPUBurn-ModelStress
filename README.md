@@ -8,7 +8,6 @@
 
 ```bash
 python3 main.py --list-models
-python3 main.py --workload block --list-models
 python3 main.py --model all --smoke --list-cases
 python3 main.py --model all --list-cases
 ```
@@ -23,12 +22,12 @@ python3 main.py --device "${D:?}" --model dense --case-duration 30
 
 `--label` 只给报告添加标签，不选卡。`--check-env` 检查设备和所需的 torch_npu 接口。各算子形状、反向支持和确定性需要在目标环境冒烟验证。当前版本三种端到端模型均有 CPU 小图测试，尚未在目标 NPU 上整体复验。执行不支持的算子时保留错误，不自动回退到 CPU。
 
-## 综合压测（默认）
+## 模型综合压测
 
-`--workload comprehensive` 采用固定权重的端到端前反向。每组按种子生成 T+1 个 Token，前 T 个作输入，后 T 个作标签。强制第一个和第三个 Token 相同，让查表反向包含重复索引的梯度加和。
+三个模型均使用固定权重，从输入 Token 开始计算损失和全部权重梯度。每组按种子生成 T+1 个 Token，前 T 个作输入，后 T 个作标签。强制第一个和第三个 Token 相同，让查表反向包含重复索引的梯度加和。
 
 ```text
-Token IDs → Embedding → Transformer Block → Final RMSNorm → LM Head
+Token IDs → Embedding → Transformer Block × N → Final RMSNorm → LM Head
          → 下一词交叉熵 → 反向求全部权重梯度 → 逐步校验
 ```
 
@@ -58,70 +57,26 @@ Embedding 和 LM Head 使用独立权重。组内固定输入及权重，复用�
 - `--smoke` 默认每个模型用长度 512 和种子 35003 测量 3 步。手动指定长度、种子或其他参数时，对所选组合逐组测量 3 步。可加 `--list-cases` 只预览。
 - 正式压测默认按计划执行一遍，每组有效测量 60 秒。`--model all` 在同一卡上交替执行三个模型，默认 6 组，合计约 6 分钟有效测量。可用 `--case-duration` 改每组时长。
 - `--duration` 设置共享的有效测量总秒数，可能截短末组或重复计划。未测齐一轮时，综合压测即使已测部分没有差异，也返回 `PARTIAL`。实际墙钟时间另计初始化、建参考、等待摘要等。
-- 多模型可显式写成 `--model mla_moe hybrid_moe`。参数必须适用于每个所选模型，不能混用两种工作负载。自定义多个长度、种子等参数时组合执行。
+- 多模型可显式写成 `--model mla_moe hybrid_moe`。参数必须适用于每个所选模型。自定义多个长度、种子等参数时组合执行。
 
-## 兼容原有 Block 回放
-
-`--workload block` 使用固定输入和上游梯度。显式指定 `simplified_*` 或旧版 `--suite` 时自动选择该模式。此时 `--model all` 只展开下表的三个旧模型，省略模型名时仍选 `simplified_qwen3`。原先依赖无参数默认值的脚本请显式加 `--workload block`。
-
-| 模型 | 主要计算路径 | 前向检查点 | 中间梯度 | 权重梯度 |
-|---|---|---:|---:|---:|
-| [simplified_dense](sdc_lab/models/simplified_dense.py) | 多头注意力、全连接 SwiGLU、普通矩阵乘 | 10 | 12 | 4 |
-| [simplified_qwen3](sdc_lab/models/simplified_qwen3.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 10 | 11 | 5 |
-| [simplified_ds3](sdc_lab/models/simplified_ds3.py) | 多头潜在注意力（MLA）、分组路由、共享专家和路由专家 | 16 | 17 | 10 |
-
-三个模型都检查第一处 RMSNorm 反向传播的两个位置。先采集转换前的 FP32 输入梯度 `d_norm1_input_fp32`，再采集转换后、残差相加前的 BF16 分支梯度 `d_norm1_input`。前者能发现转换时被舍入掩盖的差异，后者能发现转换后出现且在残差相加时消失的差异。原有 `d_norm1` 记录归一化输出的梯度，`dx` 记录合并后的输入梯度。第二处 RMSNorm 的 `d_norm2_input` 也在残差相加前采集。
-
-Dense 和 Qwen3 另检查旋转后的 `Q_rope`，DS3 的 `Q` 已包含旋转分量。两个 MoE 模型在专家筛选前检查全部 FP32 `router_scores`，Qwen3 取 Softmax 输出，DS3 取加偏置前的 Sigmoid 输出。其余检查点使用 BF16。
-
-[预设用例集](cases/) 默认每组测量 30 秒，按计划执行一遍。下表按全部模型计算，时长不含初始化、建立参考、异常取证和组尾等待。
-
-| `--suite` | 适用场景 | Dense | Qwen3 | DS3 | 合计 | 有效测量时间 |
-|---|---|---:|---:|---:|---:|---:|
-| `baseline` | 对照 4 种序列长度和 2 个种子的组合 | 8 | 8 | 8 | 24 组 | 12 分钟 |
-| `coverage` | 测试 Dense 的长度和宽度边界，覆盖 MoE 的长度、种子、专家数、TopK 和专家宽度组合 | 16 | 36 | 36 | 88 组 | 44 分钟 |
-| `rotation` 单轮 | 分轮巡检，每轮覆盖 MoE 五个参数的两两组合 | 13 | 22 | 22 | 57 组 | 28 分 30 秒 |
-| `rotation` 全三轮 | 扩展配置范围，包含完整的 `coverage` 用例集 | 39 | 66 | 66 | 171 组 | 85 分 30 秒 |
-
-使用 `--round 1`、`--round 2` 或 `--round 3` 选择单轮，省略时依次执行三轮。`--list-cases` 可以在没有 NPU 的环境中预览执行顺序和完整参数。
+复测单组时，从 `plan.json` 取出模型名、序列长度、种子和模型参数。下例仅预览一组 MLA-MoE 的配置。
 
 ```bash
-python3 main.py --model all --suite rotation --round 1 --list-cases
-python3 main.py --model all --suite rotation --round 1 --device "$D"
+python3 main.py --model mla_moe --seq-length 2048 --seed 35017 \
+    --experts 64 --topk 4 --expert-width 512 --list-cases
 ```
 
-要调整每组时长，使用 `--case-duration`，单位为秒。`--duration` 限制所有模型共享的有效测量总秒数，可能截断或重复计划。需要完整执行一遍预设用例集时，省略 `--duration`。
-
-### 复测旧版配置
-
-从异常报告中取出模型名、序列长度、种子和模型参数，省略 `--suite` 即可单独复测。下例对一个 Qwen3 配置测量 60 秒。
-
-```bash
-python3 main.py --model simplified_qwen3 --device "$D" \
-    --seq-length 512 --seed 2123 --experts 128 --topk 8 --expert-width 768 \
-    --duration 60 --case-duration 60
-```
-
-手动指定参数时，默认总时长为 3600 秒，每组 60 秒。每个参数可以传入多个值，程序会生成所有组合。手动参数不能与 `--suite` 混用。
-
-| 参数 | 适用模型 | 可选值 |
-|---|---|---|
-| `--seq-length` | 全部 | 128、512、2048、4096，Dense 另支持 127、129、511、513、2047、2049 |
-| `--seed` | 全部 | 0 到 2⁶³−1，常规压测默认使用 2123 和 2124 |
-| `--ffn-width` | Dense | 6142 至 6146 |
-| `--experts` | Qwen3、DS3 | 64、128、256 |
-| `--topk` | Qwen3、DS3 | 2、4、8 |
-| `--expert-width` | Qwen3、DS3 | Qwen3 为 766 至 770，DS3 为 510 至 514，仅调整路由专家 |
-
-## 自比较如何判定异常（两种模式共用）
+## 自比较如何判定异常
 
 1. **建立参考。** 每组预热一次，再独立计算两次。所有检查点的值均有限且两次结果一致时，采用第一份结果。否则记一次参考异常，并计算第三次。若能找到两份完全一致且数值有限的结果，就采用其中一份作为参考。
 2. **逐步比较。** 每步全量检查激活值、中间梯度和权重梯度。激活值和中间梯度精确比较，权重梯度按位比较。每组首次测量异常记录详细差异，后续异常继续统计，不追加复算。
 3. **继续或停止。** 无法建立参考的用例会被跳过。默认继续执行后续用例，指定 `--stop-on-error` 可在首次参考异常完成判定或首次测量异常完成取证后停止。
 
+每层在第一处 RMSNorm 反向过程中检查 FP32 输入梯度 `d_norm1_input_fp32` 和转换为 BF16 后、残差相加前的 `d_norm1_input`。第二处 RMSNorm 同样检查相加前的分支梯度 `d_norm2_input`。两个 MoE 模型还检查专家筛选前的 FP32 路由分数 `router_scores`。Hybrid-MoE 以 `linear.` 和 `sparse.` 区分两层的激活和分支梯度。
+
 ### 读取单卡报告
 
-默认报告保存在 `results/` 下，每次运行单独建目录。先看 `summary.json` 的 `status` 和分模型统计 `by_model`，再查 `events.jsonl` 中对应的用例。
+默认报告保存在 `results/` 下，每次运行单独建目录。先看 `summary.json` 的 `status`、分模型统计 `by_model` 和按模型名列出的检查点 `checkpoints`，再查 `events.jsonl` 中对应的用例。
 
 | 状态 | 退出码 | 含义 |
 |---|---:|---|
@@ -141,7 +96,7 @@ python3 main.py --model simplified_qwen3 --device "$D" \
 
 ## 离线横向比较
 
-同一张卡如果每次都算出相同的错误结果，自比较可能通过。可以在相同环境下用相同的用例集分别压测基准卡和目标卡，再比较两次运行保存的输入和参考结果。比较过程只需要 Python 标准库，不占用 NPU。
+同一张卡如果每次都算出相同的错误结果，自比较可能通过。可以在相同环境下用相同的参数组合分别压测基准卡和目标卡，再比较两次运行保存的输入和参考结果。比较过程只需要 Python 标准库，不占用 NPU。
 
 将 `REF` 和 `TARGET` 分别设为已知正常卡和目标卡的**单次报告目录**。每个目录都要包含 `summary.json`、`plan.json` 和 `digests.jsonl`。`--target` 后可传多个目录。
 
@@ -150,7 +105,7 @@ python3 main.py --compare --reference "${REF:?}" --target "${TARGET:?}" --output
 ```
 
 - 双方必须独立完成自比较并得到 `PASS`，至少跑完一遍完整计划。默认保存每组输入、权重和参考检查点的 SHA-256 摘要。使用 `--no-digest` 或仅执行 `--check-env` 的报告无法比较。
-- 设备型号、架构、Python、PyTorch、torch_npu、CANN、驱动版本和模型源码必须一致。用例集、模型、轮次、全部参数和各配置执行次数也必须一致。允许执行顺序、设备编号、时长和步数不同。
+- 设备型号、架构、Python、PyTorch、torch_npu、CANN、驱动版本和模型源码必须一致。所选模型、全部参数和各配置执行次数也必须一致。允许执行顺序、设备编号、时长和步数不同。
 - 容器内需能读取宿主机驱动的 `version.info`。默认目录为 `/usr/local/Ascend/driver`，也可通过 `ASCEND_DRIVER_HOME` 指定。缺失时横向比较会返回 `INCONCLUSIVE`。检查点变更后请用同一份模型代码重新采集两侧报告。
 - 每组先比较输入和权重，只有一致时才比较参考输出。摘要可定位到具体张量，无法还原差异元素的坐标。
 
@@ -172,6 +127,6 @@ python3 main.py --compare --reference "${REF:?}" --target "${TARGET:?}" --output
 python3 -B -m unittest discover -s tests
 ```
 
-纯标准库可验证命令行、计划和报告规则。安装 CPU PyTorch 和 NumPy 后可验证三类小图、梯度、稀疏选块、因果关系和摘要往返。CPU 测试使用测试目录内的算子替身。仅在已确认的空闲 NPU 上显式指定 `TRAINING_TEST_DEVICE` 才会运行新增的设备测试。
+纯标准库可验证命令行、计划和报告规则。安装 CPU PyTorch 和 NumPy 后可验证三类小图、梯度、稀疏选块、因果关系和摘要往返。CPU 测试使用测试目录内的算子替身。仅在已确认的空闲 NPU 上显式指定 `TRAINING_TEST_DEVICE` 才会运行设备测试。
 
 当前范围是模型综合压测。计算、数据及调度强化留作后续独立验证。

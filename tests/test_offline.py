@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import uuid
 
-from sdc_lab import digests, offline, runner
+from sdc_lab import cases, digests, offline, runner
 from sdc_lab.models import MODELS
 
 
@@ -29,17 +29,16 @@ class OfflineTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.ref = self.report('ref')
 
-    def report(self, name, seeds=(1, 2), *, suite='rotation', rounds=(1, 2), repeat=1,
+    def report(self, name, seeds=(1, 2), *, experts=64, topk=4, repeat=1,
                device='Ascend910B4', status='PASS'):
         path = self.root / name
         path.mkdir()
-        model = 'simplified_ds3'
+        model = 'mla_moe'
         spec = MODELS[model]
-        plan = [dict(model=model, round=r, slot=i, seed=seed, tokens=128,
-                     experts=256, topk=8, expert_width=512)
-                for i, (seed, r) in enumerate(zip(seeds, rounds), 1)]
+        plan = [case.describe() for case in cases.expand(spec, [512], seeds, experts=[experts], topk=[topk])]
         uid = uuid.uuid4().hex
-        summary = dict(run_id=uid, status=status, args=dict(models=[model], suite=suite, label=name),
+        args = dict(models=[model], label=name, training={model: spec.describe()})
+        summary = dict(run_id=uid, status=status, args=args,
                        steps=repeat * len(plan) * 3, cases=repeat * len(plan), planned_cases=len(plan),
                        errors=0, total_errors=0, reference_errors=0, skipped_cases=0,
                        env=dict(device_name=device, arch='aarch64', python='3.11', torch='t', torch_npu='n'),
@@ -51,9 +50,12 @@ class OfflineTests(unittest.TestCase):
             for i, job in enumerate(plan * repeat):
                 inputs = {k: tensor() for k in spec.INPUTS}
                 inputs.update({'weight.' + k[1:]: tensor() for k in spec.DW})
+                for key in ('token_ids', 'labels'):
+                    inputs[key].update(dtype='torch.int64', shape=[job['tokens']])
                 row = dict(job, run_id=uid, case=i+1, cycle=1+i//len(plan), pair='AB', inputs=inputs,
                            outputs={k: dict(tensor(), dtype='torch.float32') if k in spec.FP32 else tensor()
                                     for k in spec.KEYS})
+                row['outputs']['loss']['shape'] = []
                 print(json.dumps(row), file=fp)
         return path
 
@@ -62,6 +64,23 @@ class OfflineTests(unittest.TestCase):
         rows = list(map(json.loads, f.read_text().splitlines()))
         change(rows)
         f.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+
+    def test_configuration_must_match_training_plan(self):
+        targets = []
+        for key in ('training', 'tokens', 'labels'):
+            target = self.report(key)
+            if key == 'training':
+                summary = offline.read(target / 'summary.json')
+                summary['args']['training']['mla_moe']['fixed_weights'] = False
+                write(target / 'summary.json', summary)
+            elif key == 'tokens':
+                plan = offline.read(target / 'plan.json')
+                plan[0]['tokens'] = 1
+                write(target / 'plan.json', plan)
+            else:
+                self.edit(target, lambda rows: rows[0]['inputs']['labels'].update(shape=[511]))
+            targets.append(target)
+        self.assertEqual(offline.evaluate(self.ref, targets)['counts'], {'INCONCLUSIVE': 3})
 
     def test_norm1_digest_and_precision(self):
         target = self.report('other')
@@ -93,7 +112,7 @@ class OfflineTests(unittest.TestCase):
         self.assertIn('router_scores', result['targets'][0]['error'])
 
     def test_order_and_steps_are_irrelevant(self):
-        target = self.report('other', seeds=(2, 1), rounds=(2, 1))
+        target = self.report('other', seeds=(2, 1))
         summary = offline.read(target / 'summary.json')
         summary['steps'] = 100
         write(target / 'summary.json', summary)
@@ -102,8 +121,8 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual([c['target_case'] for c in result['targets'][0]['cases']], [2, 1])
 
     def test_plan_environment_and_multiplicity(self):
-        targets = [self.report('other', suite='coverage'), self.report('short', seeds=(1,)),
-                   self.report('other_round', rounds=(1, 1)), self.report('more', repeat=2),
+        targets = [self.report('other', experts=32), self.report('short', seeds=(1,)),
+                   self.report('other_topk', topk=8), self.report('more', repeat=2),
                    self.report('other_card', device='Ascend910B2C')]
         result = offline.evaluate(self.ref, targets)
         for row in result['targets']:
@@ -129,7 +148,7 @@ class OfflineTests(unittest.TestCase):
         targets = [self.ref, self.root / 'missing', self.report('failed', status='MISMATCH')]
         for i, change in enumerate([
                 lambda rows: rows.pop(), lambda rows: rows.append(rows[0]),
-                lambda rows: rows[0]['inputs'].pop('bias'), lambda rows: rows[0]['outputs'].pop('dW1'),
+                lambda rows: rows[0]['inputs'].pop('bias_mla'), lambda rows: rows[0]['outputs'].pop('dW1'),
                 lambda rows: rows[1].update(pair='AC'), lambda rows: rows[0].update(run_id='bad'),
                 lambda rows: rows[1].update(seed=0), lambda rows: rows[0]['outputs'].update(out=tensor('z'))]):
             target = self.report('bad' + str(i))
@@ -141,7 +160,7 @@ class OfflineTests(unittest.TestCase):
 
     def test_cli_standard_library_only(self):
         target = self.report('target')
-        self.edit(target, lambda rows: rows[1]['inputs'].update(x=tensor('d')))
+        self.edit(target, lambda rows: rows[1]['inputs']['token_ids'].update(sha256='d' * 64))
         out = self.root / 'out'
         cmd = [sys.executable, '-B', '-S', str(Path(__file__).resolve().parents[1] / 'main.py'),
                '--compare', '--reference', str(self.ref), '--target', str(target),
@@ -154,22 +173,24 @@ class OfflineTests(unittest.TestCase):
 
 class WriterTests(unittest.TestCase):
     def simulate(self, fail):
-        spec = MODELS['simplified_dense']
+        spec = MODELS['dense']
         model = MagicMock()
         model.weights = [MagicMock() for _ in spec.DW]
         model.run.return_value = {k: MagicMock() for k in spec.KEYS}
         for t in [*model.weights, *model.run.return_value.values(), *(getattr(model, k) for k in spec.INPUTS)]:
             t.numel.return_value = 4
+            t.element_size.return_value = 2
+        model.run.return_value['loss'].item.return_value = 4.25
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             stack.enter_context(patch.dict(sys.modules, torch=MagicMock()))
             stack.enter_context(patch.object(spec, 'setup', return_value=dict(missing_ops=[])))
-            stack.enter_context(patch.object(spec, 'Model', return_value=model))
+            stack.enter_context(patch.object(spec, 'build', return_value=model))
             stack.enter_context(patch('sdc_lab.execution.nonfinite_keys', return_value=[]))
             stack.enter_context(patch('sdc_lab.execution.differences', return_value=[]))
             stack.enter_context(patch.object(digests, 'fingerprint', return_value=tensor(),
                                              side_effect=RuntimeError('worker failure') if fail else None))
             stack.enter_context(patch.object(sys, 'argv', ['main.py', '--smoke', '--model',
-                                                           'simplified_dense', '--output', tmp]))
+                                                           'dense', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
             code = runner.main()
@@ -180,8 +201,9 @@ class WriterTests(unittest.TestCase):
                 self.assertIn('worker failure', (folder / 'error.log').read_text())
             else:
                 self.assertEqual((code, summary['digests']['cases']), (0, 1))
+                self.assertEqual(summary['checkpoints'], {'dense': spec.KEYS})
                 row = offline.read(folder / 'digests.jsonl')
-                self.assertEqual((len(row['inputs']), len(row['outputs'])), (9, 26))
+                self.assertEqual((len(row['inputs']), len(row['outputs'])), (14, 36))
                 self.assertEqual(row['run_id'], summary['run_id'])
 
     def test_collection_default(self):
