@@ -53,10 +53,9 @@ class LibraryTests(unittest.TestCase):
                 baseline, = suite(model, 'baseline')
                 defaults = cases.expand(MODELS[model])
                 self.assertEqual(len(baseline), 8)
-                if model in (DENSE, DS):
-                    replaced = (128, 512, 2048) if model == DENSE else (128, 512)
-                    defaults = [c for c in defaults if c.seed != 2124 or c.tokens not in replaced]
-                    baseline = [c for c in baseline if 'path' not in c.params]
+                replaced = {DENSE: (128, 512, 2048), DS: (128, 512), QWEN: (128, 4096)}[model]
+                defaults = [c for c in defaults if c.seed != 2124 or c.tokens not in replaced]
+                baseline = [c for c in baseline if 'path' not in c.params]
                 self.assertCountEqual(baseline, defaults)
                 coverage, = suite(model, 'coverage')
                 self.assertEqual(len(coverage), expected)
@@ -289,7 +288,7 @@ class LibraryTests(unittest.TestCase):
             stack.enter_context(patch.object(sys, 'argv', ['main.py', '--model', QWEN, DS, DENSE,
                                                         '--suite', 'baseline', '--smoke', '--no-digest', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            for variant in (MODELS[DENSE].PATHS['ffn'], MODELS[DS].PATHS['mla']):
+            for variant in itertools.chain.from_iterable(m.PATHS.values() for m in MODELS.values()):
                 stack.enter_context(patch.object(variant, 'setup', return_value={'missing_ops': []}))
                 stack.enter_context(patch.object(variant, 'Model', side_effect=lambda *a, window, **kw:
                                                 MagicMock(run_window=lambda: [{} for _ in range(window)])))
@@ -309,7 +308,7 @@ class LibraryTests(unittest.TestCase):
             plan = json.loads((path/'plan.json').read_text())
             events = [json.loads(s) for s in (path/'events.jsonl').read_text().splitlines()]
             self.assertEqual((info['status'], info['cases'], info['steps'], info['errors']),
-                             ('MISMATCH', 24, 921, 1))
+                             ('MISMATCH', 24, 1299, 1))
             self.assertEqual([info['by_model'][m]['errors'] for m in (QWEN, DS, DENSE)], [1, 0, 0])
             done = [e for e in events if e['kind']=='CASE_DONE']
             self.assertEqual([e['case_errors'] for e in done], [1] + [0]*23)

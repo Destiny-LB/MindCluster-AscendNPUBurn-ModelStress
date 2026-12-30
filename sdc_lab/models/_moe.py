@@ -24,23 +24,26 @@ def resize_experts(torch, gate_up, down, width):
     return gate_up.requires_grad_(), down.detach().requires_grad_()
 
 
+def grouped_matmul(tn, x, w, groups, kind=0):
+    return tn.npu_grouped_matmul([x], [w], group_list=groups, split_item=3,
+                                group_type=kind, group_list_type=0)[0]
+
+
 def init_moe(index):
     torch, tn, device, bf, env = init_npu(index, REQUIRED)
-
-    def gm(x, w, groups, kind=0):
-        return tn.npu_grouped_matmul([x], [w], group_list=groups, split_item=3,
-                                    group_type=kind, group_list_type=0)[0]
 
     class GroupedMM(torch.autograd.Function):
         @staticmethod
         def forward(ctx, x, w, groups):
             ctx.save_for_backward(x, w, groups)
-            return gm(x, w, groups)
+            return grouped_matmul(tn, x, w, groups)
 
         @staticmethod
         def backward(ctx, dy):
             x, w, groups = ctx.saved_tensors
             dy = dy.contiguous()
-            return gm(dy, w.transpose(1, 2), groups), gm(x.T, dy, groups, 2), None
+            dx = grouped_matmul(tn, dy, w.transpose(1, 2), groups) if ctx.needs_input_grad[0] else None
+            dw = grouped_matmul(tn, x.T, dy, groups, 2) if ctx.needs_input_grad[1] else None
+            return dx, dw, None
 
     return torch, tn, device, bf, GroupedMM, env

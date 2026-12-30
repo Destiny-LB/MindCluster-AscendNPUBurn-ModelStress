@@ -32,11 +32,11 @@ def parse(argv=None):
     p.add_argument('--seed', type=int, nargs='+')
     p.add_argument('--path', choices=sorted({k for spec in MODELS.values()
                                             for k in getattr(spec, 'PATHS', {})}),
-                   help='Dense FFN forward or DS MLA KV projection and weight gradient')
+                   help='Dense FFN, DS MLA or Qwen GMM1 gradients')
     p.add_argument('--hidden', type=int, nargs='+')
     p.add_argument('--precision', nargs='+', help='Projection precision: fp16, bf16, or fp32 (FFN only)')
     p.add_argument('--profile', nargs='+', help='Projection weights: unit or scaled')
-    p.add_argument('--window', type=int, nargs='+', help='Consecutive projections')
+    p.add_argument('--window', type=int, nargs='+', help='Consecutive computations per window')
     p.add_argument('--ffn-width', type=int, nargs='+', help='Dense FFN widths')
     p.add_argument('--attention', nargs='+', help='Dense attention: mha, mqa or explicit')
     p.add_argument('--norm', nargs='+', help='Dense normalization: rmsnorm or layernorm')
