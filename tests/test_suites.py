@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from sdc_lab import cases, execution, runner
+from sdc_lab import cases, execution, offline, runner
 from sdc_lab.models import MODELS
 from sdc_lab.report import counters
 
@@ -61,7 +61,7 @@ class LibraryTests(unittest.TestCase):
         qwen = dict(experts=128, topk=8, expert_width=768)
         ds = dict(experts=256, topk=8, expert_width=512)
         expected = {
-            1: (DENSE, 128, 2123, dict(ffn_width=6144)),
+            1: (DENSE, 128, 2123, dict(ffn_width=6144, attention='mha', norm='rmsnorm')),
             2: (QWEN, 512, 2123, qwen),
             3: (DS, 2048, 2124, ds),
             5: (QWEN, 512, 2124, qwen),
@@ -80,7 +80,7 @@ class LibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / DENSE / 'legacy.json'
             path.parent.mkdir()
-            row = dict(tokens=128, seed=2123, ffn_width=6144)
+            row = dict(tokens=128, seed=2123, ffn_width=6144, attention='mha', norm='rmsnorm')
             path.write_text(json.dumps(dict(model=DENSE, suite='legacy', rounds=[[row]])))
             with self.assertRaisesRegex(ValueError, 'Unknown suite'):
                 cases.load_suite(DENSE, MODELS[DENSE], 'legacy', tmp)
@@ -95,6 +95,34 @@ class LibraryTests(unittest.TestCase):
                 combined = set(map(identity, itertools.chain(*rounds)))
                 self.assertEqual(len(combined), unique)
                 self.assertTrue(set(map(identity, coverage)) <= combined)
+
+    def test_dense_structures(self):
+        expected = [
+            (512, 6143, 'explicit', 'rmsnorm'),
+            (2048, 6145, 'explicit', 'rmsnorm'),
+            (128, 6146, 'mqa', 'layernorm'),
+            (512, 6142, 'mqa', 'layernorm'),
+            (2048, 6142, 'mha', 'layernorm'),
+            (2048, 6146, 'mqa', 'rmsnorm'),
+        ]
+        for name in cases.SUITES:
+            variants = []
+            for c in itertools.chain(*suite(DENSE, name)):
+                a, n = c.params['attention'], c.params['norm']
+                if (a, n) != ('mha', 'rmsnorm'):
+                    self.assertEqual(c.seed, 2123)
+                    variants.append((c.tokens, c.params['ffn_width'], a, n))
+            self.assertCountEqual(variants, [] if name == 'baseline' else expected)
+
+    def test_dense_manual_replay(self):
+        plan = runner.parse(['--model', DENSE, '--seq-length', '512', '--seed', '2123',
+                             '--ffn-width', '6142', '--attention', 'mha', 'mqa', 'explicit',
+                             '--norm', 'rmsnorm', 'layernorm']).plan
+        self.assertEqual(len(plan), 6)
+        self.assertEqual(len({offline.identity(j.describe()) for j in plan}), 6)
+        self.assertIn(suite(DENSE, 'coverage')[0][12], [j.case for j in plan])
+        with self.assertRaises(ValueError):
+            offline.identity(dict(plan[0].describe(), norm='unknown'))
 
     def test_dense_rotation_boundaries(self):
         levels = [(128, 512, 2048), (-1, 0, 1), (-1, 0, 1)]
@@ -185,6 +213,9 @@ class LibraryTests(unittest.TestCase):
                      ['--model', DENSE, '--ffn-width', '0'], ['--suite', 'rotation', '--seed', '1'],
                      ['--model', 'all', '--suite', 'rotation', '--round', '4'],
                      ['--model', QWEN, DS, '--suite', 'rotation', '--round', '4'],
+                     ['--model', DENSE, '--attention', 'gqa'], ['--model', DENSE, '--norm', 'none'],
+                     ['--model', DENSE, '--suite', 'baseline', '--attention', 'mha'],
+                     ['--model', QWEN, '--attention', 'mqa'], ['--model', DS, '--norm', 'rmsnorm'],
                      ['--round', '2'], ['--model', QWEN, QWEN]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 runner.parse(args)
@@ -193,8 +224,9 @@ class LibraryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/DENSE/'coverage.json'
             path.parent.mkdir()
-            row = dict(tokens=128, seed=2123, ffn_width=6144)
-            for rows in ([], [row, row], [dict(row, seed=True)], [dict(row, typo=2)], [dict(tokens=128)]):
+            row = dict(tokens=128, seed=2123, ffn_width=6144, attention='mha', norm='rmsnorm')
+            for rows in ([], [row, row], [dict(row, seed=True)], [dict(row, attention=1)],
+                         [dict(row, norm='none')], [dict(row, typo=2)], [dict(tokens=128)]):
                 path.write_text(json.dumps(dict(model=DENSE, suite='coverage', rounds=[rows])))
                 with self.assertRaises(ValueError):
                     cases.load_suite(DENSE, MODELS[DENSE], 'coverage', tmp)
@@ -496,6 +528,10 @@ class TensorTests(unittest.TestCase):
                 if job.model == DS:
                     self.assertEqual(ref['d_shared_silu'].shape, ref['d_shared_gate'].chunk(2, -1)[0].shape)
                 if job.model == DENSE:
+                    kv = spec.D if case.params['attention'] == 'mqa' else spec.H
+                    self.assertEqual(ref['dWqkv'].shape, (spec.H, spec.H + 2 * kv))
+                    for key in ('K', 'V', 'd_K', 'd_V'):
+                        self.assertEqual(ref[key].shape, (case.tokens, kv))
                     self.assertEqual(tuple(ref['dWgate_up'].shape), (2048, 2*case.params['ffn_width']))
                 else:
                     width, experts = case.params['expert_width'], case.params['experts']

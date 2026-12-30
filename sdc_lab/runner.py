@@ -31,6 +31,8 @@ def parse(argv=None):
     p.add_argument('--seq-length', type=int, nargs='+')
     p.add_argument('--seed', type=int, nargs='+')
     p.add_argument('--ffn-width', type=int, nargs='+', help='Dense FFN widths')
+    p.add_argument('--attention', nargs='+', help='Dense attention: mha, mqa or explicit')
+    p.add_argument('--norm', nargs='+', help='Dense normalization: rmsnorm or layernorm')
     p.add_argument('--experts', type=int, nargs='+', help='Number of routed experts')
     p.add_argument('--expert-width', type=int, nargs='+', help='Routed expert intermediate widths')
     p.add_argument('--topk', type=int, nargs='+', help='Experts selected per token')
@@ -55,7 +57,8 @@ def parse(argv=None):
         p.error('Durations must be positive')
     if args.round is not None and args.suite != 'rotation':
         p.error('--round requires --suite rotation')
-    params = {k: getattr(args, k) for k in ('ffn_width', 'experts', 'topk', 'expert_width') if getattr(args, k) is not None}
+    keys = ('ffn_width', 'attention', 'norm', 'experts', 'topk', 'expert_width')
+    params = {k: getattr(args, k) for k in keys if getattr(args, k) is not None}
     if args.suite and (args.seq_length or args.seed or params):
         p.error('Saved suites cannot be combined with manual model parameters')
     if not args.suite and len(args.models) == 1:

@@ -16,18 +16,19 @@ def init_npu(index, required):
     return torch, tn, 'npu:%d' % index, torch.bfloat16, env
 
 
-def _rms_norm_fp32(a):
+def rms_norm_fp32(a):
     return a * (a.square().mean(dim=-1, keepdim=True) + 1e-6).rsqrt()
 
 
 def rms_norm(t, dtype):
-    return _rms_norm_fp32(t.float()).to(dtype)
+    return rms_norm_fp32(t.float()).to(dtype)
 
 
 class Checkpoints:
     """Collect the declared activations and gradients for one forward/backward pass."""
 
-    def __init__(self, forward, backward):
+    def __init__(self, forward, backward, *, normalize=rms_norm_fp32):
+        self.normalize = normalize
         self.forward = forward
         self.backward = backward
         self.values = {}
@@ -47,14 +48,14 @@ class Checkpoints:
         # input before the cast returns its gradient to the BF16 view.
         branch = self('norm1_input', x.view_as(x))
         a = self('norm1_input_fp32', branch.float())
-        return self('norm1', _rms_norm_fp32(a).to(dtype))
+        return self('norm1', self.normalize(a).to(dtype))
 
     def norm2(self, h, dtype):
         # A view gives this branch its own gradient hook. A hook on h would
         # also include the residual gradient added by the other consumer.
         branch = self('norm2_input', h.view_as(h))
         a = self('norm2_input_fp32', branch.float())
-        return self('norm2', _rms_norm_fp32(a).to(dtype))
+        return self('norm2', self.normalize(a).to(dtype))
 
     def swiglu(self, gate, up, *, shared=False):
         # Observe the gradient entering SiLU backward before its derivative can mask it.

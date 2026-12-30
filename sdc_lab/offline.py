@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sys
 
-from .cases import SUITES, _unique_keys
+from .cases import SUITES, _unique_keys, expand
 from .models import MODELS
 
 
@@ -29,8 +29,8 @@ def identity(job):
     spec = MODELS[job['model']]
     params = {'tokens', 'seed', *spec.PARAMETERS}
     require(set(job) == params | {'model', 'round', 'slot'}, 'Invalid plan fields')
-    require(all(type(job[k]) is int for k in params | {'round', 'slot'}), 'Invalid case parameters')
-    require(job['round'] > 0 and job['slot'] > 0 and job['tokens'] > 0, 'Invalid plan position')
+    require(all(type(job[k]) is int and job[k] > 0 for k in ('round', 'slot')), 'Invalid plan position')
+    expand(spec, [job['tokens']], [job['seed']], **{k: [job[k]] for k in spec.PARAMETERS})
     return tuple(sorted((k, v) for k, v in job.items() if k != 'slot'))
 
 

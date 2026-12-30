@@ -38,11 +38,11 @@ python3 main.py --model all --suite coverage --device "$D"
 
 | 模型 | 主要计算路径 | 前向检查点 | 中间梯度 | 权重梯度 |
 |---|---|---:|---:|---:|
-| [simplified_dense](sdc_lab/models/simplified_dense.py) | 多头注意力、全连接 SwiGLU、普通矩阵乘 | 10 | 14 | 4 |
+| [simplified_dense](sdc_lab/models/simplified_dense.py) | 融合多头注意力（MHA）、多查询注意力（MQA）或显式 MHA，全连接 SwiGLU | 10 | 14 | 4 |
 | [simplified_qwen](sdc_lab/models/simplified_qwen.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 10 | 13 | 5 |
 | [simplified_ds](sdc_lab/models/simplified_ds.py) | 多头潜在注意力（MLA）、分组路由、共享专家和路由专家 | 16 | 20 | 10 |
 
-三个模型在两处 RMSNorm 反向传播中，都检查精度转换前的 FP32 分支梯度（`d_norm1_input_fp32`、`d_norm2_input_fp32`）和转换后、残差相加前的 BF16 分支梯度（`d_norm1_input`、`d_norm2_input`）。这些位置可以分别观察舍入或残差相加可能掩盖的差异。
+三个模型在两处归一化反向传播中，都检查精度转换前的 FP32 分支梯度（`d_norm1_input_fp32`、`d_norm2_input_fp32`）和转换后、残差相加前的 BF16 分支梯度（`d_norm1_input`、`d_norm2_input`）。这些位置可以分别观察舍入或残差相加可能掩盖的差异。
 
 `d_silu` 记录 SiLU 输出收到的 BF16 梯度，即门控乘法反传后、乘以 SiLU 导数前的梯度。Dense 检查全连接分支，两个 MoE 检查路由专家，DS 还用 `d_shared_silu` 单独检查共享专家。新增梯度会增加参考存储和逐步比较开销。
 
@@ -55,7 +55,7 @@ Dense 和 Qwen 另检查旋转后的 `Q_rope`，DS 的 `Q` 已包含旋转分量
 | `--suite` | 适用场景 | Dense | Qwen | DS | 合计 | 有效测量时间 |
 |---|---|---:|---:|---:|---:|---:|
 | `baseline` | 对照 4 种序列长度和 2 个种子的组合 | 8 | 8 | 8 | 24 组 | 12 分钟 |
-| `coverage` | 测试 Dense 的长度和宽度边界，覆盖 MoE 的长度、种子、专家数、TopK 和专家宽度组合 | 16 | 36 | 36 | 88 组 | 44 分钟 |
+| `coverage` | 测试 Dense 的注意力、归一化及长度和宽度边界，覆盖 MoE 的长度、种子、专家数、TopK 和专家宽度组合 | 16 | 36 | 36 | 88 组 | 44 分钟 |
 | `rotation` 单轮 | 分轮巡检，每轮覆盖 MoE 五个参数的两两组合 | 13 | 22 | 22 | 57 组 | 28 分 30 秒 |
 | `rotation` 全三轮 | 扩展配置范围，包含完整的 `coverage` 用例集 | 39 | 66 | 66 | 171 组 | 85 分 30 秒 |
 
@@ -67,6 +67,21 @@ python3 main.py --model all --suite rotation --round 1 --device "$D"
 ```
 
 要调整每组时长，使用 `--case-duration`，单位为秒。`--duration` 限制所有模型共享的有效测量总秒数，可能截断或重复计划。需要完整执行一遍预设用例集时，省略 `--duration`。
+
+### Dense 的计算路径
+
+`baseline` 全部使用融合 MHA 和 RMSNorm。`coverage` 的 16 组中有 10 组沿用该结构，另外 6 组按下表执行。`rotation` 在相同的长度、种子和 FFN 宽度上使用同一结构。下表的序号只统计 Dense 用例，种子均为 2123。
+
+| Dense 序号 | Tokens / FFN 宽度 | 注意力 | 两处归一化 |
+|---|---|---|---|
+| 4、9 | 512 / 6143、2048 / 6145 | 显式 MHA | RMSNorm |
+| 12、13 | 128 / 6146、512 / 6142 | 融合 MQA | LayerNorm |
+| 15 | 2048 / 6142 | 融合 MHA | LayerNorm |
+| 16 | 2048 / 6146 | 融合 MQA | RMSNorm |
+
+- 显式 MHA 分步计算 QKᵀ、缩放、因果掩码、Softmax 和与 V 的矩阵乘。在 FP32 分数上应用布尔掩码并计算 Softmax。注意力矩阵随序列长度平方增长，手动复测长序列时需留意显存。
+- MQA 使用 16 个查询头和 1 个共享的键值头。初始化时保留原 Q 权重和 K、V 各自的第一个头，使同一长度、宽度和种子下的其余权重、输入和上游梯度保持一致。
+- LayerNorm 在 FP32 下计算，不带可学习的缩放和偏置。所有组合都检查相同的 28 个位置。
 
 ### 历史异常配置优先执行
 
@@ -100,6 +115,8 @@ python3 main.py --model simplified_qwen --device "$D" \
 | `--seq-length` | 全部 | 128、512、2048、4096，Dense 另支持 127、129、511、513、2047、2049 |
 | `--seed` | 全部 | 0 到 2⁶³−1，常规压测默认使用 2123 和 2124 |
 | `--ffn-width` | Dense | 6142 至 6146 |
+| `--attention` | Dense | `mha`（默认）、`mqa`、`explicit` |
+| `--norm` | Dense | `rmsnorm`（默认）、`layernorm` |
 | `--experts` | Qwen、DS | 64、128、256 |
 | `--topk` | Qwen、DS | 2、4、8 |
 | `--expert-width` | Qwen、DS | Qwen 为 766 至 770，DS 为 510 至 514，仅调整路由专家 |
@@ -129,7 +146,7 @@ python3 main.py --model simplified_qwen --device "$D" \
 
 ## 离线横向比较
 
-离线比较请使用同一提交生成的报告。模型更名会改变报告中的模型标识和源码摘要，历史报告请用生成时的代码复核。
+离线比较请使用同一提交生成的报告。区分 Dense 用例时会检查 `attention` 和 `norm`，模型代码变更会更新源码摘要，历史报告请用生成时的代码复核。
 
 同一张卡如果每次都算出相同的错误结果，自比较可能通过。可以在相同环境下用相同的用例集分别压测基准卡和目标卡，再比较两次运行保存的输入和参考结果。比较过程只需要 Python 标准库，不占用 NPU。
 

@@ -40,7 +40,7 @@ def expand(spec, lengths=None, seeds=None, *, smoke=False, **params):
     choices = []
     for key, (default, allowed) in schema.items():
         values = params.get(key, [default])
-        if not values or any(type(v) is not int or v not in allowed for v in values):
+        if not values or any(type(v) is not type(default) or v not in allowed for v in values):
             raise ValueError('%s must be one of %s' % (key, list(allowed)))
         choices.append(values)
     return [ModelCase(t, s, dict(zip(schema, values)))
