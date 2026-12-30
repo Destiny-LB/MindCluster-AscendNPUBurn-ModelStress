@@ -13,6 +13,12 @@ from sdc_lab import execution, runner
 
 class Example:
     name = 'example'
+    scope = 'full'
+
+    @classmethod
+    def configured(cls, scope, layers):
+        return cls
+
     LENGTHS = (16, 32)
     DEFAULT_LENGTH = 16
     SEEDS = (7,)

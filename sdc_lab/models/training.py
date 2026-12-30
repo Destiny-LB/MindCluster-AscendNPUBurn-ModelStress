@@ -1,4 +1,5 @@
 """Fixed-weight language-model workloads. Metadata and plans never require torch."""
+from copy import copy
 from dataclasses import dataclass
 
 from . import _attention, _mla
@@ -27,8 +28,13 @@ HYBRID = Geometry(dim=64)
 
 # Each tuple describes a sequence of independently parameterized blocks.
 LAYOUTS = {'dense': ('gqa',), 'mla_moe': ('mla',), 'hybrid_moe': ('linear', 'sparse')}
+SCOPES = ('full', 'core')
 DENSE_PARAMS = {'ffn_width': (6144, (4096, 6144, 8192))}
 MOE_PARAMS = {'experts': (64, (32, 64)), 'expert_width': (512, (512, 1024)), 'topk': (4, (2, 4, 8))}
+
+
+def core_seeds(seed):
+    return {'x_seed': seed ^ 1, 'dy_seed': seed ^ 2}
 
 
 def weight_shapes(kind, p, params):
@@ -56,6 +62,7 @@ class Block:
     """Names are local to a block until the run result is assembled."""
     def __init__(self, kind, prefix):
         self.kind, self.prefix = kind, prefix
+        self.bias_key = 'bias_' + (prefix.rstrip('.') or kind)
         self.forward = 'Q K V proj residual out'.split()
         self.backward = ('d_norm1_input_fp32 d_norm1_input d_norm1 d_Q d_K d_V '
                          'd_norm2_input d_norm2').split()
@@ -90,17 +97,43 @@ class TrainingSpec:
     SEEDS = (35017, 35041)
     SMOKE_SEED = 35003
 
-    def __init__(self, name, shape):
+    def __init__(self, name, shape, scope='full', layers=None):
         self.name, self.shape = name, shape
         self.PARAMETERS = DENSE_PARAMS if name == 'dense' else MOE_PARAMS
+        self.runtime = None
+        self._configure(scope, layers)
+
+    def configured(self, scope, layers=None):
+        if scope == self.scope and (layers is None or layers == len(self.blocks)):
+            return self
+        spec = copy(self)
+        spec._configure(scope, layers)
+        return spec
+
+    def _configure(self, scope, layers):
+        self.scope = scope
+        name, shape = self.name, self.shape
+        if scope not in SCOPES:
+            raise ValueError('Unknown training scope')
         params = {key: default for key, (default, _) in self.PARAMETERS.items()}
-        kinds = LAYOUTS[name]
-        self.blocks = [Block(k, k + '.' if len(kinds) > 1 else '') for k in kinds]
-        self.FWD = ['embed']
-        self.BWD = ['dx', 'dout', 'dlogits']
+        layout = LAYOUTS[name]
+        if layers is None:
+            layers = len(layout)
+        if type(layers) is not int or layers < 1 or layers % len(layout):
+            raise ValueError('Layer count must be a positive multiple of %d' % len(layout))
+        self.blocks = []
+        for i in range(layers):
+            kind = layout[i % len(layout)]
+            prefix = kind + '.' if len(layout) > 1 else ''
+            if layers > len(layout):
+                prefix = 'layer%d.' % (i + 1) + prefix
+            self.blocks.append(Block(kind, prefix))
+        full = scope == 'full'
+        self.FWD = ['embed'] if full else []
+        self.BWD = ['dx', 'dout', 'dlogits'] if full else ['dx']
         self.DW = []
-        self.FP32 = ['loss']
-        self.INPUTS = ['token_ids', 'labels', 'mask']
+        self.FP32 = ['loss'] if full else []
+        self.INPUTS = ['token_ids', 'labels', 'mask'] if full else ['x', 'dy', 'mask']
         if name != 'hybrid_moe':
             self.INPUTS.extend(['cos', 'sin'])
         for block in self.blocks:
@@ -109,18 +142,22 @@ class TrainingSpec:
             self.FP32.extend(block.prefix + k for k in block.fp32)
             self.DW.extend('dW' + block.prefix + k for k in weight_shapes(block.kind, shape, params))
             if block.kind != 'gqa':
-                self.INPUTS.append('bias_' + block.kind)
-        self.FWD.extend(['final', 'logits', 'loss'])
-        self.DW.extend(['dWemb', 'dWlm', 'dWnorm'])
+                self.INPUTS.append(block.bias_key)
+        if full:
+            self.FWD.extend(['final', 'logits', 'loss'])
+            self.DW.extend(['dWemb', 'dWlm', 'dWnorm'])
         self.KEYS = self.FWD + self.BWD + self.DW
-        self.runtime = None
 
     def describe(self):
-        dims = ['hidden', 'vocab', 'heads', 'dim']
+        dims = ['hidden', 'heads', 'dim']
+        if self.scope == 'full':
+            dims.append('vocab')
         dims.extend({'dense': ('kv_heads', 'rotary'), 'mla_moe': ('q_rank', 'kv_rank', 'rotary', 'value'),
                      'hybrid_moe': ('chunk', 'keep')}[self.name])
         return dict(attention=['gated_gqa' if b.kind == 'gqa' else b.kind for b in self.blocks],
-                    objective='next_token', precision='bf16', fixed_weights=True,
+                    scope=self.scope, layers=len(self.blocks),
+                    objective='next_token' if self.scope == 'full' else 'upstream_gradient',
+                    precision='bf16', fixed_weights=True,
                     ffn='dense' if self.name == 'dense' else 'routed_and_shared',
                     geometry={k: getattr(self.shape, k) for k in dims},
                     checkpoints=len(self.KEYS), fp32=self.FP32)
@@ -136,10 +173,11 @@ class TrainingSpec:
             self.runtime = Runtime(device, dtype, tn, gmm)
         return env
 
-    def build(self, tokens, seed, **params):
+    def build(self, tokens, seed, *, x=None, dy=None, x_seed=None, dy_seed=None, **params):
         if self.runtime is None:
             raise RuntimeError('Training model requires successful NPU setup')
-        return LanguageModel(self, self.runtime, tokens, seed, params)
+        return LanguageModel(self, self.runtime, tokens, seed, params,
+                             x=x, dy=dy, x_seed=x_seed, dy_seed=dy_seed)
 
 
 @dataclass(frozen=True)
@@ -150,9 +188,22 @@ class Runtime:
     gmm: object = None
 
 
+def core_input(key, value, seed, shape, runtime):
+    """Own a fixed tensor so the caller cannot change the reference between steps."""
+    import torch
+    if value is None:
+        value = torch.randn(shape, generator=torch.Generator().manual_seed(seed))
+    if not isinstance(value, torch.Tensor) or value.shape != shape or not value.is_floating_point():
+        raise ValueError('%s must be a floating-point tensor of shape %s' % (key, shape))
+    data = value.detach().to(dtype=runtime.dtype, copy=True).contiguous()
+    if not data.is_meta and not data.isfinite().all().item():
+        raise ValueError('Non-finite core input after conversion: ' + key)
+    return data.to(runtime.device)
+
+
 class LanguageModel:
     """One reproducible group. Only inputs and weights persist across calls to run()."""
-    def __init__(self, spec, runtime, tokens, seed, params):
+    def __init__(self, spec, runtime, tokens, seed, params, *, x=None, dy=None, x_seed=None, dy_seed=None):
         import torch
         self.spec, self.runtime, self.params = spec, runtime, params
         device, dtype, p = runtime.device, runtime.dtype, spec.shape
@@ -160,10 +211,22 @@ class LanguageModel:
         if hybrid and (tokens % p.chunk or tokens // p.chunk <= p.keep + 1):
             raise ValueError('Hybrid needs whole chunks and a nontrivial history selection')
         gen = torch.Generator().manual_seed(seed)
+        # Reserve the same RNG draw in both scopes so all layer weights and biases match.
         sequence = torch.randint(0, p.vocab, (tokens + 1,), generator=gen)
-        sequence[2] = sequence[0]  # exercise accumulation into a repeated embedding row
-        self.token_ids = sequence[:-1].to(device)
-        self.labels = sequence[1:].to(device)
+        if spec.scope == 'full':
+            if any(v is not None for v in (x, dy, x_seed, dy_seed)):
+                raise ValueError('Explicit activations and upstream gradients require core scope')
+            sequence[2] = sequence[0]  # exercise accumulation into a repeated embedding row
+            self.token_ids = sequence[:-1].to(device)
+            self.labels = sequence[1:].to(device)
+        else:
+            if (x is not None and x_seed is not None) or (dy is not None and dy_seed is not None):
+                raise ValueError('Specify either a tensor or a seed for each core input')
+            shape = (tokens, p.hidden)
+            defaults = core_seeds(seed)
+            self.x = core_input('x', x, defaults['x_seed'] if x_seed is None else x_seed, shape, runtime)
+            self.x.requires_grad_()
+            self.dy = core_input('dy', dy, defaults['dy_seed'] if dy_seed is None else dy_seed, shape, runtime)
         size = p.chunk if hybrid else tokens
         self.mask = torch.ones(size, size, dtype=torch.bool).triu(1).to(device)
         if not hybrid:
@@ -183,11 +246,13 @@ class LanguageModel:
             self.layers.append({k: weight(*shape) for k, shape in shapes.items()})
             if block.kind != 'gqa':
                 bias = torch.randn(params['experts'], generator=gen) * .01
-                setattr(self, 'bias_' + block.kind, bias.to(device))
-        self.emb = weight(p.vocab, p.hidden)
-        self.lm = weight(p.vocab, p.hidden)
-        self.norm = torch.ones(p.hidden, device=device, dtype=dtype, requires_grad=True)
-        self.weights = tuple(v for layer in self.layers for v in layer.values()) + (self.emb, self.lm, self.norm)
+                setattr(self, block.bias_key, bias.to(device))
+        self.weights = tuple(v for layer in self.layers for v in layer.values())
+        if spec.scope == 'full':
+            self.emb = weight(p.vocab, p.hidden)
+            self.lm = weight(p.vocab, p.hidden)
+            self.norm = torch.ones(p.hidden, device=device, dtype=dtype, requires_grad=True)
+            self.weights += (self.emb, self.lm, self.norm)
 
     def _block(self, x, block, w, capture):
         import torch
@@ -205,26 +270,31 @@ class LanguageModel:
             gate, up = capture('gateup', u @ w['gateup']).chunk(2, -1)
             y = capture('act', torch.nn.functional.silu(gate) * up) @ w['down']
         else:
-            bias = getattr(self, 'bias_' + block.kind)
+            bias = getattr(self, block.bias_key)
             y = experts(u, w, capture, bias, self.params['topk'], rt.tn, rt.gmm)
         return capture('out', h + y)
 
     def run(self):
         import torch
         from torch.nn import functional as F
-        embed = F.embedding(self.token_ids, self.emb)
-        out = embed
+        full = self.spec.scope == 'full'
+        x = F.embedding(self.token_ids, self.emb) if full else self.x
+        out = x
         captures = []
         for block, weights in zip(self.spec.blocks, self.layers):
             capture = Checkpoints(block.forward, block.backward)
             out = self._block(out, block, weights, capture)
             captures.append((block.prefix, capture))
-        final = rms_norm(out, self.runtime.dtype) * self.norm
-        logits = F.linear(final, self.lm)
-        loss = F.cross_entropy(logits.float(), self.labels)
-        dx, dout, dlogits, *dw = torch.autograd.grad(loss, (embed, out, logits) + self.weights)
-        result = dict(embed=embed.detach(), final=final.detach(), logits=logits.detach(),
-                      loss=loss.detach(), dx=dx, dout=dout, dlogits=dlogits)
+        if full:
+            final = rms_norm(out, self.runtime.dtype) * self.norm
+            logits = F.linear(final, self.lm)
+            loss = F.cross_entropy(logits.float(), self.labels)
+            dx, dout, dlogits, *dw = torch.autograd.grad(loss, (x, out, logits) + self.weights)
+            result = dict(embed=x.detach(), final=final.detach(), logits=logits.detach(),
+                          loss=loss.detach(), dx=dx, dout=dout, dlogits=dlogits)
+        else:
+            dx, *dw = torch.autograd.grad(out, (x,) + self.weights, grad_outputs=self.dy)
+            result = dict(dx=dx)
         for prefix, capture in captures:
             result.update((prefix + k, v) for k, v in capture.values.items())
         result.update(zip(self.spec.DW, dw))

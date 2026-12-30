@@ -8,7 +8,7 @@ import re
 import sys
 
 from .cases import expand
-from .models import MODELS
+from .models import MODELS, SCOPES
 
 
 def require(ok, message):
@@ -33,11 +33,12 @@ def read(path):
     return load_json(path.read_text(encoding='utf-8-sig'))
 
 
-def identity(job):
-    spec = MODELS[job['model']]
-    require(set(job) == {'model', 'tokens', 'seed', *spec.PARAMETERS}, 'Invalid plan fields')
+def identity(job, spec):
+    require(type(job['layers']) is int and job['layers'] == len(spec.blocks), 'Invalid layer count')
+    seeds = {k: job[k] for k in ('x_seed', 'dy_seed')} if spec.scope == 'core' else {}
     params = {k: [job[k]] for k in spec.PARAMETERS}
-    expand(spec, [job['tokens']], [job['seed']], **params)
+    case, = expand(spec, [job['tokens']], [job['seed']], core_seeds=seeds, **params)
+    require(case.describe() == job, 'Invalid plan fields')
     return tuple(sorted(job.items()))
 
 
@@ -67,12 +68,23 @@ class Snapshot:
         require(meta['algorithm'] == 'sha256', 'Unknown digest algorithm')
         plan = read(path / 'plan.json')
         require(isinstance(plan, list) and plan and len(plan) == summary['planned_cases'], 'Invalid plan')
-        identities = [identity(job) for job in plan]
+        args = summary['args']
+        require('scope' in args and 'layers' in args, 'Missing training scope or layer count')
+        specs = {}
+        for name in args['models']:
+            for scope in args['scope']:
+                require(scope in SCOPES, 'Unknown scope')
+                training = args['training'][name][scope]
+                layers = args['layers']
+                if layers is not None:
+                    require(type(layers) is int and layers == len(training['attention']), 'Invalid depth')
+                spec = MODELS[name].configured(scope, layers)
+                require(training == spec.describe() and summary['checkpoints'][name][scope] == spec.KEYS,
+                        'Training configuration does not match model definitions')
+                specs[name, scope] = spec
+        require(set(specs) == {(j['model'], j['scope']) for j in plan}, 'Model or scope differs from plan')
+        identities = [identity(job, specs[job['model'], job['scope']]) for job in plan]
         self.plan = Counter(identities)
-        names = set(summary['args']['models'])
-        require(names == {job['model'] for job in plan}, 'Model list differs from plan')
-        require(summary['args']['training'] == {n: MODELS[n].describe() for n in names},
-                'Training configuration does not match model definitions')
         n = summary['cases']
         require(type(n) is int and n >= len(plan) and n == meta['cases'] and summary['steps'] >= n,
                 'Incomplete run or missing digests')
@@ -88,16 +100,21 @@ class Snapshot:
                 job = plan[pos]
                 require(row['run_id'] == self.run_id and row['pair'] == 'AB' and row['cycle'] == cycle + 1
                         and all(row[k] == v for k, v in job.items()), 'Digest does not match run and plan')
-                spec = MODELS[job['model']]
+                spec = specs[job['model'], job['scope']]
                 check_tensors(row['inputs'], [*spec.INPUTS, *('weight.' + k[1:] for k in spec.DW)])
                 check_tensors(row['outputs'], spec.KEYS)
                 for key, tensor in row['outputs'].items():
                     dtype = 'torch.float32' if key in spec.FP32 else 'torch.bfloat16'
                     require(tensor['dtype'] == dtype, 'Unexpected checkpoint dtype: ' + key)
-                require(row['outputs']['loss']['shape'] == [], 'Loss must be scalar')
-                for key in ('token_ids', 'labels'):
+                if spec.scope == 'full':
+                    require(row['outputs']['loss']['shape'] == [], 'Loss must be scalar')
+                    keys, dtype, shape = ('token_ids', 'labels'), 'torch.int64', [job['tokens']]
+                else:
+                    keys, dtype, shape = ('x', 'dy'), 'torch.bfloat16', [job['tokens'], spec.shape.hidden]
+                    require(row['outputs']['dx']['shape'] == shape, 'Invalid core input gradient')
+                for key in keys:
                     entry = row['inputs'][key]
-                    require(entry['dtype'] == 'torch.int64' and entry['shape'] == [job['tokens']],
+                    require(entry['dtype'] == dtype and entry['shape'] == shape,
                             'Invalid training input: ' + key)
                 self.rows[identities[pos]].append(row)
         require(len(seen) == n, 'Incomplete digest file')

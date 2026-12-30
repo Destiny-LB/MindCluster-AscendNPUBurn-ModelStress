@@ -2,19 +2,27 @@
 from dataclasses import dataclass
 import itertools
 
+from .models.training import TrainingSpec, core_seeds as default_core_seeds
+
 
 @dataclass(frozen=True)
 class ModelCase:
-    model: str
+    spec: TrainingSpec
     tokens: int
     seed: int
     params: dict
+    core_seeds: dict
+
+    @property
+    def model(self):
+        return self.spec.name
 
     def describe(self):
-        return dict(model=self.model, tokens=self.tokens, seed=self.seed, **self.params)
+        return dict(model=self.model, scope=self.spec.scope, layers=len(self.spec.blocks),
+                    tokens=self.tokens, seed=self.seed, **self.params, **self.core_seeds)
 
 
-def expand(spec, lengths=None, seeds=None, *, smoke=False, **params):
+def expand(spec, lengths=None, seeds=None, *, smoke=False, core_seeds=None, **params):
     if lengths is None:
         lengths = [spec.SMOKE_LENGTH if smoke else spec.DEFAULT_LENGTH]
     if seeds is None:
@@ -23,7 +31,11 @@ def expand(spec, lengths=None, seeds=None, *, smoke=False, **params):
         raise ValueError('Empty model case list')
     if any(type(t) is not int or t not in spec.LENGTHS for t in lengths):
         raise ValueError('Supported sequence lengths: %s' % (sorted(spec.LENGTHS),))
-    if any(type(s) is not int or not 0 <= s < 2**63 for s in seeds):
+    overrides = core_seeds or {}
+    if overrides.keys() - {'x_seed', 'dy_seed'} or (overrides and spec.scope != 'core'):
+        raise ValueError('Unexpected core inputs')
+    configured_seeds = (v for v in overrides.values() if v is not None)
+    if any(type(s) is not int or not 0 <= s < 2**63 for s in itertools.chain(seeds, configured_seeds)):
         raise ValueError('Seeds must be non-negative signed 64-bit integers')
 
     schema = spec.PARAMETERS
@@ -36,8 +48,14 @@ def expand(spec, lengths=None, seeds=None, *, smoke=False, **params):
         if not values or any(type(v) is not int or v not in allowed for v in values):
             raise ValueError('%s must be one of %s' % (key, list(allowed)))
         choices.append(values)
-    return [ModelCase(spec.name, t, s, dict(zip(schema, values)))
-            for t, s, *values in itertools.product(lengths, seeds, *choices)]
+    jobs = []
+    for t, s, *values in itertools.product(lengths, seeds, *choices):
+        inputs = {}
+        if spec.scope == 'core':
+            # A null seed denotes a supplied tensor. Paths are not part of case identity.
+            inputs = {**default_core_seeds(s), **overrides}
+        jobs.append(ModelCase(spec, t, s, dict(zip(schema, values)), inputs))
+    return jobs
 
 
 def schedule(groups):

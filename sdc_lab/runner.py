@@ -9,7 +9,7 @@ import traceback
 from .cases import expand, schedule
 from .digests import DigestWriter
 from .execution import prepare, run_case
-from .models import MODELS
+from .models import MODELS, SCOPES
 from .report import Report, now
 
 
@@ -21,6 +21,13 @@ def parse(argv=None):
     p.add_argument('--model', dest='models', nargs='+', choices=[*MODELS, 'all'], default=['dense'],
                    help='Default dense. Use all for all three training models.')
     p.add_argument('--list-models', action='store_true', help='List training models and exit')
+    p.add_argument('--scope', nargs='+', choices=SCOPES, default=['full'],
+                   help='Full next-token training (default), Transformer core, or both in order')
+    p.add_argument('--layers', type=int, help='Total layer count (Hybrid repeats linear/sparse pairs)')
+    for key in ('x', 'dy'):
+        source = p.add_mutually_exclusive_group()
+        source.add_argument('--' + key + '-seed', type=int, help='Independent core %s seed' % key)
+        source.add_argument('--' + key + '-file', help='Core %s tensor, floating-point .npy [T, H]' % key)
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--check-env', action='store_true')
     modes.add_argument('--smoke', action='store_true', help='3 measured steps per selected case')
@@ -48,6 +55,17 @@ def parse(argv=None):
         p.error('Use --model all alone')
     if len(set(args.models)) != len(args.models):
         p.error('Duplicate model')
+    if len(set(args.scope)) != len(args.scope):
+        p.error('Duplicate scope')
+    core_seeds = {}
+    for key in ('x', 'dy'):
+        seed = getattr(args, key + '_seed')
+        if getattr(args, key + '_file') is not None or seed is not None:
+            core_seeds[key + '_seed'] = seed
+    if core_seeds and 'core' not in args.scope:
+        p.error('Explicit activations and upstream gradients require --scope core')
+    if None in core_seeds.values() and len(set(args.seq_length or [])) > 1:
+        p.error('A supplied core tensor requires a single sequence length')
     args.model = args.models[0] if len(args.models) == 1 else 'multi'
     if args.device < 0:
         p.error('Device index must be nonnegative')
@@ -57,17 +75,42 @@ def parse(argv=None):
     params = {k: getattr(args, k) for k in ('ffn_width', 'experts', 'topk', 'expert_width')
               if getattr(args, k) is not None}
     groups = []
+    args.training = {}
     for name in args.models:
+        args.training[name] = {}
         try:
-            groups.append(expand(MODELS[name], args.seq_length, args.seed, smoke=args.smoke, **params))
+            for scope in args.scope:
+                spec = MODELS[name].configured(scope, args.layers)
+                args.training[name][scope] = spec.describe()
+                groups.append(expand(spec, args.seq_length, args.seed, smoke=args.smoke,
+                                     core_seeds=core_seeds if scope == 'core' else None, **params))
         except ValueError as exc:
             p.error('%s: %s' % (name, exc))
     args.plan = schedule(groups)
-    args.training = {name: MODELS[name].describe() for name in args.models}
     if args.list_cases:
         print(json.dumps([job.describe() for job in args.plan], indent=2))
         p.exit()
     return args
+
+
+def load_inputs(args):
+    """Read supplied core operands once, before any measured cases."""
+    inputs = {}
+    for key in ('x', 'dy'):
+        path = getattr(args, key + '_file')
+        if path is None:
+            continue
+        import numpy as np
+        import torch
+        data = np.load(path, mmap_mode='r', allow_pickle=False)
+        expected = {(job.tokens, job.spec.shape.hidden) for job in args.plan if job.spec.scope == 'core'}
+        if (not isinstance(data, np.ndarray) or data.shape not in expected or len(expected) != 1
+                or data.dtype.kind != 'f' or data.dtype.itemsize not in (2, 4, 8)):
+            raise ValueError('%s must be a floating-point .npy array of shape %s' % (key, expected))
+        inputs[key] = torch.from_numpy(data.astype('float32', order='C')).bfloat16()
+        if not inputs[key].isfinite().all().item():
+            raise ValueError('Non-finite core input after BF16 conversion: ' + key)
+    return inputs
 
 
 def execute(report):
@@ -77,6 +120,10 @@ def execute(report):
         prepare(MODELS[name], args.device, report)
     if args.check_env:
         return 'ENV_OK'
+    for job in args.plan:
+        if job.spec is not MODELS[job.model]:
+            job.spec.runtime = MODELS[job.model].runtime
+    report.core_inputs = load_inputs(args)
     if args.no_digest:
         return run_plan(report)
     with DigestWriter(report) as writer:
@@ -99,7 +146,7 @@ def run_plan(report):
                 break
             seconds = min(seconds, left)
         report.context = dict(job.describe(), cycle=i // len(args.plan) + 1, case=i + 1)
-        status = run_case(MODELS[job.model], job, report, seconds=seconds,
+        status = run_case(job.spec, job, report, seconds=seconds,
                           smoke=args.smoke, stop_on_error=args.stop_on_error)
         if report.digests is not None:
             report.digests.finish()
@@ -127,7 +174,7 @@ def main():
         from .offline import main as compare_main
         return compare_main(sys.argv[1:])
     args = parse()
-    report = Report(args, {name: MODELS[name].KEYS for name in args.models})
+    report = Report(args)
     started = time.monotonic()
     try:
         status = execute(report)

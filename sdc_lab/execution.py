@@ -59,16 +59,17 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     """Return a case failure status, or None when the case budget was reached."""
     t, seed = case.tokens, case.seed
     info = report.info
-    stats = info['by_model'][report.context['model']]
+    totals = report.counters()
     report.event('INIT')
     setup_start = time.monotonic()
-    model = spec.build(t, seed, **case.params)
+    inputs = report.core_inputs if spec.scope == 'core' else {}
+    model = spec.build(t, seed, **case.params, **case.core_seeds, **inputs)
     model.run()
     gold, pair = establish_reference(spec, model, report)
     setup_s = time.monotonic() - setup_start
     if gold is None:
-        info['skipped_cases'] += 1
-        stats['skipped_cases'] += 1
+        for stats in totals:
+            stats['skipped_cases'] += 1
         report.event('CASE_SKIPPED', reason='UNSTABLE_REFERENCE')
         return 'UNSTABLE_REFERENCE'
     if stop_on_error and pair != 'AB':
@@ -78,9 +79,8 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
     report.event('READY', reference_runs=2 if pair == 'AB' else 3, pair=pair, setup_s=setup_s,
                  parameters=sum(w.numel() for w in model.weights),
                  reference_bytes=sum(v.numel() * v.element_size() for v in gold.values()),
-                 loss=gold['loss'].item(), blocks=len(spec.blocks))
-    prev = info['measured_s']
-    model_prev = stats['measured_s']
+                 blocks=len(spec.blocks), **({'loss': gold['loss'].item()} if 'loss' in gold else {}))
+    previous = [stats['measured_s'] for stats in totals]
     start = time.monotonic()
     tick = start
     steps = case_errors = streak = max_streak = 0
@@ -90,8 +90,8 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         values = model.run()
         hits = differences(spec, gold, values)
         steps += 1
-        info['steps'] += 1
-        stats['steps'] += 1
+        for stats in totals:
+            stats['steps'] += 1
         if hits:
             report.count_error()
             case_errors += 1
@@ -102,8 +102,8 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
             # Only the first measured mismatch pays for tensor copies and event I/O.
             if case_errors == 1:
                 pause = time.monotonic()
-                info['measured_s'] = prev + (pause - start)
-                stats['measured_s'] = model_prev + (pause - start)
+                for stats, prev in zip(totals, previous):
+                    stats['measured_s'] = prev + (pause - start)
                 report.event('MISMATCH', keys=hits, case_step=steps, case_elapsed_s=pause - start,
                              measured_s=info['measured_s'])
                 report.event('DETAIL', case_step=steps, differences=[
@@ -115,8 +115,8 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
             streak = 0
         del values
         elapsed = time.monotonic() - start
-        info['measured_s'] = prev + elapsed
-        stats['measured_s'] = model_prev + elapsed
+        for stats, prev in zip(totals, previous):
+            stats['measured_s'] = prev + elapsed
         if (steps >= 3 if smoke else elapsed >= seconds):
             break
         if time.monotonic() - tick >= 15:
@@ -124,8 +124,8 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
                          case_errors=case_errors, max_error_streak=max_streak,
                          checkpoint_errors=dict(checkpoint_errors))
             tick = time.monotonic()
-    info['cases'] += 1
-    stats['cases'] += 1
+    for stats in totals:
+        stats['cases'] += 1
     report.event('CASE_DONE', case_steps=steps, case_reference_errors=int(pair != 'AB'),
                  case_errors=case_errors, case_error_rate=case_errors / steps, max_error_streak=max_streak,
                  checkpoint_errors=dict(checkpoint_errors),

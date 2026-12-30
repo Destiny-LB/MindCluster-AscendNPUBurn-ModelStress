@@ -15,13 +15,17 @@ def counters():
 
 
 class Report:
-    def __init__(self, args, keys):
+    def __init__(self, args):
         self.args = args
         self.dir = Path(args.output).resolve() / ('%s_npu%d_' % (args.model, args.device) +
                    datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ'))
         self.dir.mkdir(parents=True)
         print('Report:', self.dir, flush=True)
         self.digests = None
+        self.core_inputs = {}
+        keys = {name: {} for name in args.models}
+        for job in args.plan:
+            keys[job.model][job.spec.scope] = job.spec.KEYS
         self.info = dict(run_id=uuid.uuid4().hex, model=args.model, start=now(), args={k: v for k, v in vars(args).items() if k != 'plan'},
                          **counters(), status='RUNNING', checkpoints=keys)
         plan = [job.describe() for job in args.plan]
@@ -29,11 +33,16 @@ class Report:
         self.info['planned_cases'] = len(plan)
         self.info['by_model'] = {
             name: counters() for name in args.models}
+        self.info['by_scope'] = {scope: counters() for scope in args.scope}
         self.context = {}
         self.save()
 
+    def counters(self):
+        return (self.info, self.info['by_model'][self.context['model']],
+                self.info['by_scope'][self.context['scope']])
+
     def count_error(self, *, reference=False):
-        for stats in (self.info, self.info['by_model'][self.context['model']]):
+        for stats in self.counters():
             stats['reference_errors' if reference else 'errors'] += 1
             stats['total_errors'] += 1
 

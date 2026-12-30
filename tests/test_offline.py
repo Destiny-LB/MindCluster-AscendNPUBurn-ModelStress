@@ -37,8 +37,8 @@ class OfflineTests(unittest.TestCase):
         spec = MODELS[model]
         plan = [case.describe() for case in cases.expand(spec, [512], seeds, experts=[experts], topk=[topk])]
         uid = uuid.uuid4().hex
-        args = dict(models=[model], label=name, training={model: spec.describe()})
-        summary = dict(run_id=uid, status=status, args=args,
+        args = dict(models=[model], label=name, scope=['full'], layers=None, training={model: {'full': spec.describe()}})
+        summary = dict(run_id=uid, status=status, args=args, checkpoints={model: {'full': spec.KEYS}},
                        steps=repeat * len(plan) * 3, cases=repeat * len(plan), planned_cases=len(plan),
                        errors=0, total_errors=0, reference_errors=0, skipped_cases=0,
                        env=dict(device_name=device, arch='aarch64', python='3.11', torch='t', torch_npu='n'),
@@ -71,7 +71,7 @@ class OfflineTests(unittest.TestCase):
             target = self.report(key)
             if key == 'training':
                 summary = offline.read(target / 'summary.json')
-                summary['args']['training']['mla_moe']['fixed_weights'] = False
+                summary['args']['training']['mla_moe']['full']['fixed_weights'] = False
                 write(target / 'summary.json', summary)
             elif key == 'tokens':
                 plan = offline.read(target / 'plan.json')
@@ -201,7 +201,7 @@ class WriterTests(unittest.TestCase):
                 self.assertIn('worker failure', (folder / 'error.log').read_text())
             else:
                 self.assertEqual((code, summary['digests']['cases']), (0, 1))
-                self.assertEqual(summary['checkpoints'], {'dense': spec.KEYS})
+                self.assertEqual(summary['checkpoints'], {'dense': {'full': spec.KEYS}})
                 row = offline.read(folder / 'digests.jsonl')
                 self.assertEqual((len(row['inputs']), len(row['outputs'])), (14, 36))
                 self.assertEqual(row['run_id'], summary['run_id'])

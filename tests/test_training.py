@@ -56,11 +56,11 @@ class Operators:
         return torch.cat(rows)
 
 
-def tiny(name, dtype=None, tokens=20, seed=17):
-    spec = TrainingSpec(name, TINY)
+def tiny(name, dtype=None, tokens=20, seed=17, *, scope='full', layers=None, **inputs):
+    spec = TrainingSpec(name, TINY, scope, layers)
     ops = Runtime('cpu', dtype or torch.bfloat16, Operators, Operators)
     params = dict(ffn_width=64) if name == 'dense' else dict(experts=16, expert_width=16, topk=2)
-    return spec, LanguageModel(spec, ops, tokens, seed, params)
+    return spec, LanguageModel(spec, ops, tokens, seed, params, **inputs)
 
 
 class PlanTests(unittest.TestCase):
@@ -95,8 +95,26 @@ class PlanTests(unittest.TestCase):
                          [(32, 2), (32, 8), (64, 2), (64, 8)])
         self.assertEqual({j.params['expert_width'] for j in args.plan}, {1024})
 
+    def test_scope_plan_and_depth(self):
+        args = runner.parse('--model all --scope full core --layers 4 --x-seed 0 --dy-file dy.npy'.split())
+        self.assertEqual(len(args.plan), 12)
+        for full, core in zip(args.plan[::2], args.plan[1::2]):
+            self.assertEqual((full.model, full.params, full.seed), (core.model, core.params, core.seed))
+            self.assertEqual(full.core_seeds, {})
+            self.assertEqual(core.core_seeds, dict(x_seed=0, dy_seed=None))
+            self.assertEqual(len(core.spec.blocks), 4)
+            self.assertEqual(full.spec.scope, 'full')
+            self.assertEqual(core.spec.scope, 'core')
+            self.assertEqual(len(set(core.spec.KEYS)), len(core.spec.KEYS))
+        self.assertEqual(args.training['hybrid_moe']['core']['attention'], ['linear', 'sparse'] * 2)
+        self.assertEqual([len(m.configured('core').KEYS) for m in MODELS.values()], [27, 44, 81])
+
     def test_invalid_arguments(self):
-        for flags in ('--model all dense', '--model dense dense', '--model unknown',
+        for flags in ('--scope core core', '--scope block', '--layers 0', '--model all --layers 3',
+                      '--scope core --x-seed -1', '--scope core --dy-seed 9223372036854775808',
+                      '--scope core --x-file x.npy --x-seed 0', '--dy-seed 5', '--x-file x.npy',
+                      '--scope core --dy-file dy.npy --seq-length 512 1024',
+                      '--model all dense', '--model dense dense', '--model unknown',
                       '--model hybrid_moe --ffn-width 6144', '--model dense --topk 4',
                       '--model hybrid_moe --seq-length 127', '--model mla_moe --experts 8',
                       '--model all --expert-width 512', '--model mla_moe --topk 0',
@@ -122,6 +140,97 @@ class PlanTests(unittest.TestCase):
 
 @unittest.skipIf(torch is None, 'Requires CPU torch')
 class TrainingTests(unittest.TestCase):
+    def test_core_from_full_boundary_reproduces_every_shared_checkpoint(self):
+        for name in MODELS:
+            for layers in (None, 4):
+                with self.subTest(model=name, layers=layers):
+                    full, a = tiny(name, layers=layers)
+                    ref = a.run()
+                    core, b = tiny(name, scope='core', layers=layers, x=ref['embed'], dy=ref['dout'])
+                    self.assertEqual(set(full.KEYS) - set(core.KEYS),
+                                     {'embed', 'final', 'logits', 'loss', 'dout', 'dlogits',
+                                      'dWemb', 'dWlm', 'dWnorm'})
+                    self.assertFalse(any(hasattr(b, k) for k in ('emb', 'lm', 'norm', 'token_ids', 'labels')))
+                    self.assertEqual(len(b.weights), len(a.weights) - 3)
+                    for w, v in zip(b.weights, a.weights):
+                        self.assertTrue(torch.equal(w, v))
+                    self.assertEqual(len(core.INPUTS), len(set(core.INPUTS)))
+                    self.assertEqual(set(digests.inputs(core, b)), set(core.INPUTS) |
+                                     {'weight.' + k[1:] for k in core.DW})
+                    gold = {k: ref[k] for k in core.KEYS}
+                    for _ in range(2):
+                        got = b.run()
+                        self.assertEqual(differences(core, gold, got), [])
+                        self.assertTrue(all(not t.requires_grad for t in got.values()))
+                    self.assertTrue(all(w.grad is None for w in (*b.weights, b.x)))
+
+    def test_core_independent_inputs_impact_only_expected_paths(self):
+        for name in MODELS:
+            with self.subTest(model=name):
+                spec, a = tiny(name, scope='core')
+                ref = a.run()
+                _, b = tiny(name, scope='core', dy_seed=71)
+                self.assertTrue(torch.equal(a.x, b.x))
+                self.assertFalse(torch.equal(a.dy, b.dy))
+                hits = differences(spec, ref, b.run())
+                self.assertIn('dx', hits)
+                self.assertTrue(set(hits).isdisjoint(spec.FWD))
+                _, c = tiny(name, scope='core', x_seed=71)
+                self.assertTrue(torch.equal(a.dy, c.dy))
+                self.assertFalse(torch.equal(a.x, c.x))
+                self.assertTrue(set(differences(spec, ref, c.run())).intersection(spec.FWD))
+                dy = torch.zeros_like(a.dy)
+                _, d = tiny(name, scope='core', dy=dy)
+                dy.fill_(1)
+                result = d.run()
+                self.assertTrue(all(result[k].count_nonzero() == 0 for k in spec.BWD + spec.DW))
+
+    def test_core_rejects_invalid_tensors(self):
+        for t in (torch.ones(20, 1), torch.ones(20, 32, dtype=torch.int32),
+                  torch.full((20, 32), float('nan')), torch.full((20, 32), torch.finfo(torch.float32).max)):
+            with self.assertRaises(ValueError):
+                tiny('dense', scope='core', x=t)
+        with self.assertRaises(ValueError):
+            tiny('dense', dy=torch.ones(20, 32))
+        with self.assertRaises(ValueError):
+            tiny('dense', scope='core', dy=torch.ones(20, 32), dy_seed=1)
+
+    def test_core_error_is_reported_separately(self):
+        # Flip one BF16 mantissa bit in a single core step, after clean reference runs.
+        original = LanguageModel.run
+        calls = 0
+
+        def run(model):
+            nonlocal calls
+            result = original(model)
+            if model.spec.scope == 'core':
+                calls += 1
+                if calls == 4:
+                    result['dWdown'].view(torch.int16)[0, 0] ^= 1
+            return result
+
+        _, model = tiny('dense')
+        spec = MODELS['dense']
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stack.enter_context(patch.multiple(spec, runtime=model.runtime, shape=TINY,
+                                              PARAMETERS={'ffn_width': (64, (64,))},
+                                              LENGTHS=(20,), SMOKE_LENGTH=20,
+                                              setup=lambda _: dict(missing_ops=[])))
+            stack.enter_context(patch.object(LanguageModel, 'run', run))
+            stack.enter_context(patch.object(sys, 'argv', ['main.py', '--scope', 'full', 'core',
+                                                           '--smoke', '--no-digest', '--output', tmp]))
+            self.assertEqual(runner.main(), 2)
+            path, = Path(tmp).iterdir()
+            summary = offline.read(path / 'summary.json')
+            self.assertEqual(summary['status'], 'MISMATCH')
+            self.assertEqual(summary['by_scope']['full']['errors'], 0)
+            self.assertEqual(summary['by_scope']['core']['errors'], 1)
+            self.assertEqual(summary['by_model']['dense']['errors'], 1)
+            events = [json.loads(r) for r in (path / 'events.jsonl').read_text().splitlines()]
+            hit, = [r for r in events if r['kind'] == 'MISMATCH']
+            self.assertEqual((hit['scope'], hit['keys'], hit['case_step']), ('core', ['dWdown'], 1))
+
     def test_production_shapes_without_allocating_weights(self):
         # Meta tensors check real geometry. Only the group boundaries are
         # data-dependent, so use one expert as a stand-in for the GMM shape.
@@ -153,6 +262,25 @@ class TrainingTests(unittest.TestCase):
                         for key, v in result.items():
                             dtype = torch.float32 if key in spec.FP32 else torch.bfloat16
                             self.assertEqual(v.dtype, dtype, key)
+                        core = spec.configured('core')
+                        direct = LanguageModel(core, rt, length, 42, params).run()
+                        for key in core.KEYS:
+                            self.assertEqual((direct[key].shape, direct[key].dtype),
+                                             (result[key].shape, result[key].dtype), key)
+
+    def test_input_file_validation(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest('File input requires NumPy')
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'input.npy'
+            args = runner.parse(['--scope', 'core', '--smoke', '--dy-file', str(p)])
+            for data in (np.empty((1, 2048)), np.zeros((512, 2048), dtype='int8'),
+                         np.full((512, 2048), np.inf), np.array([object()])):
+                np.save(p, data)
+                with self.assertRaises(ValueError):
+                    runner.load_inputs(args)
 
     def test_cli_digest_roundtrip(self):
         try:
@@ -170,23 +298,46 @@ class TrainingTests(unittest.TestCase):
                 stack.enter_context(patch.multiple(spec, runtime=model.runtime, shape=TINY, PARAMETERS=params,
                                                   LENGTHS=(20,), SMOKE_LENGTH=20, setup=lambda _: env))
             paths = []
-            for label in ('a', 'b'):
+            for label in ('a', 'b', 'different', 'full'):
                 out = Path(tmp) / label
                 argv = ['main.py', '--model', 'all', '--smoke', '--output', str(out)]
+                if label != 'full':
+                    x = Path(tmp) / (label + '-x.npy')
+                    dy = Path(tmp) / (label + '-dy.npy')
+                    numpy.save(x, numpy.arange(20 * 32, dtype='float32').reshape(20, 32) / 1000)
+                    numpy.save(dy, numpy.full((20, 32), 2. if label == 'different' else 1.))
+                    argv += ['--scope', 'full', 'core', '--x-file', str(x), '--dy-file', str(dy)]
                 with patch.object(sys, 'argv', argv):
                     self.assertEqual(runner.main(), 0)
                 path, = out.iterdir()
-                summary = offline.read(path / 'summary.json')
-                self.assertEqual((summary['steps'], summary['digests']['cases']), (9, 3))
-                self.assertEqual(summary['checkpoints'], {name: spec.KEYS for name, spec in MODELS.items()})
-                rows = [json.loads(v) for v in (path / 'events.jsonl').read_text().splitlines()]
-                self.assertEqual([r['blocks'] for r in rows if r['kind'] == 'READY'], [1, 1, 2])
-                self.assertEqual(len([r for r in rows if r.get('blocks_per_s', 0) > 0]), 3)
                 paths.append(path)
-            ref, target = paths
+                summary = offline.read(path / 'summary.json')
+                if label == 'full':
+                    self.assertEqual((summary['steps'], summary['digests']['cases']), (9, 3))
+                    continue
+                self.assertEqual((summary['steps'], summary['digests']['cases']), (18, 6))
+                for scope in ('full', 'core'):
+                    stats = summary['by_scope'][scope]
+                    self.assertEqual((stats['cases'], stats['steps'], stats['total_errors']), (3, 9, 0))
+                self.assertAlmostEqual(sum(s['measured_s'] for s in summary['by_scope'].values()),
+                                       summary['measured_s'])
+                rows = [json.loads(v) for v in (path / 'events.jsonl').read_text().splitlines()]
+                ready = [r for r in rows if r['kind'] == 'READY']
+                self.assertEqual([r['blocks'] for r in ready], [1, 1, 1, 1, 2, 2])
+                self.assertTrue(all(('loss' in r) == (r['scope'] == 'full') for r in ready))
+                self.assertEqual(len([r for r in rows if r.get('blocks_per_s', 0) > 0]), 6)
+            ref, target, different, full = paths
             self.assertEqual(offline.evaluate(ref, [target])['status'], 'PASS')
+            self.assertEqual(offline.evaluate(ref, [full])['status'], 'INCOMPATIBLE')
+            comparison = offline.evaluate(ref, [different])['targets'][0]
+            self.assertEqual(comparison['counts'], {'PASS': 3, 'INPUT_MISMATCH': 3})
+            self.assertEqual([c['keys'] for c in comparison['cases'] if c['scope'] == 'core'], [['dy']] * 3)
             f = target / 'digests.jsonl'
             rows = [json.loads(v) for v in f.read_text().splitlines()]
+            rows[1]['inputs']['dy']['shape'] = [20, 31]
+            f.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+            self.assertEqual(offline.evaluate(ref, [target])['status'], 'INCONCLUSIVE')
+            rows[1]['inputs']['dy']['shape'] = [20, 32]
             rows[0]['outputs']['loss']['sha256'] = '0' * 64
             f.write_text(''.join(json.dumps(r) + '\n' for r in rows))
             self.assertEqual(offline.evaluate(ref, [target])['status'], 'MISMATCH')
@@ -315,7 +466,7 @@ class TrainingTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv('TRAINING_TEST_DEVICE'), 'Set TRAINING_TEST_DEVICE for NPU verification')
     def test_native_training(self):
-        for spec in MODELS.values():
+        for spec in (m.configured(s) for m in MODELS.values() for s in ('full', 'core')):
             self.assertEqual(spec.setup(int(os.environ['TRAINING_TEST_DEVICE']))['missing_ops'], [])
             params = {k: v[0] for k, v in spec.PARAMETERS.items()}
             model = spec.build(spec.SMOKE_LENGTH, spec.SMOKE_SEED, **params)

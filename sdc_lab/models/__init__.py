@@ -1,5 +1,5 @@
 """Training models. Listing plans and comparing reports require only the standard library."""
-from .training import DENSE, HYBRID, MLA, TrainingSpec
+from .training import DENSE, HYBRID, MLA, SCOPES, TrainingSpec
 
 MODELS = {
     'dense': TrainingSpec('dense', DENSE),

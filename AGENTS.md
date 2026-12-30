@@ -6,7 +6,7 @@
 
 ## 先定位代码
 
-项目只运行固定权重的端到端模型综合压测，模型为 `dense`、`mla_moe` 和 `hybrid_moe`。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
+项目运行固定权重的模型综合压测，模型为 `dense`、`mla_moe` 和 `hybrid_moe`。三个模型均可执行完整模型或核心层计算。若用户只要求开发或审查，不启动压测。执行实验时在宿主机仓库根目录用 `git rev-parse HEAD` 记录提交，用 `git status --short` 确认是否有本地更改。不要覆盖未提交内容。若拿到的是源码包，则记录来源。私有仓库使用目标机获授权的 Git 身份，不在日志或命令中嵌入令牌。
 
 ## 先确定容器和卡
 
@@ -38,7 +38,7 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 
 ## 运行综合压测
 
-确认容器逻辑编号 D 和物理卡标记 P，按委托选择模型。同一张卡上顺序执行各组，记录命令、报告路径、退出码和最终状态。默认 `dense`，`--model all` 表示三类端到端模型。下例展示全模型冒烟。
+确认容器逻辑编号 D 和物理卡标记 P，按委托选择模型。同一张卡上顺序执行各组，记录命令、报告路径、退出码和最终状态。默认 `dense`、`--scope full`。下例展示三个模型的完整训练冒烟。
 
 ```bash
 probe=("${PY:-python3}" -u main.py --model all --device "${D:?}" --label "physical-${P:?}" --output "${RESULTS:-./results}")
@@ -46,9 +46,11 @@ probe=("${PY:-python3}" -u main.py --model all --device "${D:?}" --label "physic
 "${probe[@]}" --check-env
 ```
 
-仅在已委托冒烟且环境检查通过后执行 `"${probe[@]}" --smoke`。默认全部 3 组共测量 9 步，检查点数依次为 36、53、90。按实际计划核对组数、步数和每个模型的状态。冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，并逐模型核对 by_model。查看 `args.training` 中的结构与精度，核对 `READY` 的参考损失、参数量与参考字节数，以及 `CASE_DONE` 的吞吐。不得把 CPU 小图或环境检查通过当作实机通过。
+用户要求核心层时在 probe 中加 `--scope core`，要求两种范围时加 `--scope full core`。两种范围按模型配对执行。可用 `--layers` 指定总层数，Hybrid 必须为正偶数。核心层的激活和上游梯度可以用 `--x-seed`、`--dy-seed` 单独控制，或分别用 `--x-file`、`--dy-file` 提供浮点 .npy 数组。文件须对容器可读，冒烟和正式均显式传入与文件行数相同的 `--seq-length`，列数为 2048。计划预览不读取文件。
 
-用户委托正式压测时先核对 `"${probe[@]}" --list-cases`，按要求配置时长，冒烟通过后再运行正式计划。默认三模型 6 组，每组 60 秒，有效时长合计约 6 分钟。总预算不足时 `PARTIAL`（3）表示尚未测齐全部计划，需列出未执行的组。保留原始报告，沿用下方异常处理和交付规则。
+仅在已委托冒烟且环境检查通过后执行 `"${probe[@]}" --smoke`。三个模型单范围默认 3 组 9 步，双范围 6 组 18 步。默认层数下检查点数 full 依次为 36、53、90，core 为 27、44、81。冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，并核对 by_model、by_scope。查看按模型名和范围索引的 `args.training` 与 `checkpoints`，核对 `READY` 的参数量、参考字节数及 `CASE_DONE` 的吞吐。仅 full 产生参考损失。不得把 CPU 小图或环境检查通过当作实机通过。
+
+用户委托正式压测时先核对 `"${probe[@]}" --list-cases`，按要求配置时长，冒烟通过后再运行正式计划。三模型单范围默认 6 组，双范围 12 组，每组 60 秒，有效时长分别约 6 分钟和 12 分钟。总预算不足时 `PARTIAL`（3）表示尚未测齐全部计划，需列出未执行的组。保留原始报告，沿用下方异常处理和交付规则。
 
 用户指定多模型或参数组合时，在 probe 中按需替换 `--model all` 或追加参数，支持的取值见 README。用 `--case-duration` 设置每组有效时长，用 `--duration` 设置全计划共享的总预算。预算可能截断末组或重复执行计划。按一遍完整计划执行时省略 `--duration`。
 
@@ -69,7 +71,7 @@ probe=("${PY:-python3}" -u main.py --model all --device "${D:?}" --label "physic
 
 向用户汇报以下内容，未执行的阶段明确标记。
 
-- 代码提交、模型名、目标卡及物理到逻辑映射、容器、运行环境、阶段状态。
+- 代码提交、模型名、计算范围、层数、核心层输入来源、目标卡及物理到逻辑映射、容器、运行环境、阶段状态。
 - 实际有效时长、完成组数、跳过组数 skipped_cases、参考异常组次 reference_errors、测量步数 steps、测量异常迭代数 errors、异常总数 total_errors（参考异常组次加测量异常迭代数）。区分冒烟与正式压测。
 - 若有异常，给出首次异常时间、模型、case、cycle、Tokens、FFN 宽度或专家数、TopK 与路由专家宽度（expert_width）、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
 - 逐组读取 CASE_DONE 的 case_errors、case_error_rate、max_error_streak、checkpoint_errors 和 error_signatures。不要按 MISMATCH 日志条数计算异常步数，也不要把各检查点的次数相加作为异常步数。未完成时可用最近的 PROGRESS 报告阶段统计，注明采集时点。
