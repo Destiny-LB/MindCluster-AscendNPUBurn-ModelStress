@@ -36,7 +36,7 @@ class OfflineTests(unittest.TestCase):
         model = 'simplified_ds'
         spec = MODELS[model]
         plan = [dict(model=model, round=r, slot=i, seed=seed, tokens=128,
-                     experts=256, topk=8, expert_width=512)
+                     experts=256, topk=8, expert_width=512, q_rank=1536, kv_rank=512, shared_width=512)
                 for i, (seed, r) in enumerate(zip(seeds, rounds), 1)]
         uid = uuid.uuid4().hex
         summary = dict(run_id=uid, status=status, args=dict(models=[model], suite=suite, label=name),

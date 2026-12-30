@@ -3,6 +3,7 @@ from ._common import Checkpoints, rms_norm
 from ._moe import init_moe, resize_experts
 
 LENGTHS = (128, 512, 2048, 4096)
+EXTRA_LENGTHS = (1856, 2176)
 SMOKE_LENGTH = 512
 FWD = 'Q Q_rope K proj router router_scores gmm1 expert combine out'.split()
 BWD = ('dx d_norm1 d_norm1_input_fp32 d_norm1_input d_Q d_K d_V '

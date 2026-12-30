@@ -35,6 +35,9 @@ def parse(argv=None):
     p.add_argument('--norm', nargs='+', help='Dense normalization: rmsnorm or layernorm')
     p.add_argument('--experts', type=int, nargs='+', help='Number of routed experts')
     p.add_argument('--expert-width', type=int, nargs='+', help='Routed expert intermediate widths')
+    p.add_argument('--q-rank', type=int, nargs='+', help='DS MLA query ranks')
+    p.add_argument('--kv-rank', type=int, nargs='+', help='DS MLA key/value ranks')
+    p.add_argument('--shared-width', type=int, nargs='+', help='DS shared expert widths')
     p.add_argument('--topk', type=int, nargs='+', help='Experts selected per token')
     p.add_argument('--stop-on-error', action='store_true')
     p.add_argument('--no-digest', action='store_true', help='Skip digest collection for self-check only')
@@ -57,7 +60,8 @@ def parse(argv=None):
         p.error('Durations must be positive')
     if args.round is not None and args.suite != 'rotation':
         p.error('--round requires --suite rotation')
-    keys = ('ffn_width', 'attention', 'norm', 'experts', 'topk', 'expert_width')
+    keys = ('ffn_width', 'attention', 'norm', 'experts', 'topk', 'expert_width',
+            'q_rank', 'kv_rank', 'shared_width')
     params = {k: getattr(args, k) for k in keys if getattr(args, k) is not None}
     if args.suite and (args.seq_length or args.seed or params):
         p.error('Saved suites cannot be combined with manual model parameters')

@@ -69,7 +69,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 "${probe[@]}" "${selection[@]}"
 ```
 
-手动模式将 selection 换成手动参数。原单模型矩阵例为 `selection=(--seq-length 128 512 2048 4096 --seed 2123 2124)`。按上文检查环境、冒烟。手动正式压测默认总时长 3600 秒，每组 60 秒。Dense 可传 --ffn-width、--attention、--norm，复测时按 plan.json 保留这三个参数。MoE 可传 --experts、--topk、--expert-width，取值见 README。每次修改 models 后重新构造 probe。
+手动模式将 selection 换成手动参数。原单模型矩阵例为 `selection=(--seq-length 128 512 2048 4096 --seed 2123 2124)`。按上文检查环境、冒烟。手动正式压测默认总时长 3600 秒，每组 60 秒。Dense 可传 --ffn-width、--attention、--norm，复测时按 plan.json 保留这三个参数。MoE 可传 --experts、--topk、--expert-width。Qwen 的额外长度为 1856、2176，DS 为 2240、2304。DS 复测时还要按 plan.json 传 --q-rank、--kv-rank、--shared-width，避免用默认结构代替原用例。取值见 README。每次修改 models 后重新构造 probe。
 
 有效测量时间不含初始化、参考建立和首次测量异常的取证时间。日志时间用 UTC。每组只在首次测量异常时详细取证，之后继续逐步全量比较并累计统计，不追加复算。用户要求首错即停时加 `--stop-on-error`。若超时、被中断或仍显示 RUNNING，按未完成处理。
 
@@ -90,7 +90,7 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 
 - 代码提交、模型名、目标卡及物理到逻辑映射、容器、运行环境、阶段状态。
 - 实际有效时长、完成组数、跳过组数 skipped_cases、参考异常组次 reference_errors、测量步数 steps、测量异常迭代数 errors、异常总数 total_errors（参考异常组次加测量异常迭代数）。区分冒烟与正式压测。
-- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、Dense 的 FFN 宽度、attention 和 norm 或 MoE 的专家数、TopK 与路由专家宽度（expert_width）、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
+- 若有异常，给出首次异常时间、模型、round、slot、cycle、Tokens、Dense 的 FFN 宽度、attention 和 norm 或 MoE 的专家数、TopK 与路由专家宽度（expert_width）、DS 的 q_rank、kv_rank、shared_width、Seed、Step、检查点、检查点数据类型、原值与实际值、异或值。区分参考阶段的 DETAIL（pair=AB）和测量阶段的 DETAIL（带 case_step）。后续测量异常只统计，不推断其具体坐标、位差或复算结果。
 - 逐组读取 CASE_DONE 的 case_errors、case_error_rate、max_error_streak、checkpoint_errors 和 error_signatures。不要按 MISMATCH 日志条数计算异常步数，也不要把各检查点的次数相加作为异常步数。未完成时可用最近的 PROGRESS 报告阶段统计，注明采集时点。
 - 根据 error_signatures 中每组 keys 对应的 count 统计共现。DS 重点分开统计 `d_swiglu`、`d_gmm1`、`dW1` 的共现及各自独立出现次数，另列共享专家和 MLA 路径。按每个 CASE_DONE 的 case_errors 与 case_steps 计算异常比例。只用测量异常计算异常率，未测用例不计算。相同种子在两个模型上不代表同一组权重和输入。
 - 结果在宿主机的绝对路径。如受阻，附关键报错与仍缺的信息。

@@ -1,5 +1,6 @@
 """Model contract tests. The CPU routing test additionally requires PyTorch."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from sdc_lab import runner
@@ -16,6 +17,36 @@ class DSTests(unittest.TestCase):
         self.assertTrue({'d_shared_silu', 'd_swiglu', 'd_gmm1', 'dW1', 'dWs1', 'dWs2'} <= set(ds.KEYS))
         self.assertEqual((ds.EXPERTS, ds.GROUPS, ds.ACTIVE_GROUPS, ds.TOP_K), (256, 8, 4, 8))
         self.assertEqual((ds.QK, ds.VALUE), (192, 128))
+
+    def test_projection_resize_preserves_inputs_and_rotary_channels(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('CPU torch unavailable')
+        with patch.dict(vars(ds), torch=torch, device='cpu', bf=torch.bfloat16, H=8, HEADS=1), \
+                patch.object(torch, 'npu', SimpleNamespace(manual_seed=lambda seed: None), create=True):
+            original = ds.Model(8, 2123, experts=64)
+            changed = ds.Model(8, 2123, experts=64, q_rank=1535, kv_rank=513, shared_width=511)
+            again = ds.Model(8, 2123, experts=64)
+        for name in ds.INPUTS:
+            self.assertTrue(torch.equal(getattr(original, name), getattr(changed, name)), name)
+        for x, y in zip(original.weights, again.weights):
+            self.assertTrue(torch.equal(x, y))
+        for w in changed.weights:
+            self.assertTrue(w.is_leaf and w.requires_grad and w.is_contiguous())
+        before, after = original.weights, changed.weights
+        self.assertTrue(torch.equal(before[0][:, :1535], after[0]))
+        self.assertTrue(torch.equal(before[1][:1535], after[1]))
+        self.assertEqual(after[2].size(1), 513 + ds.ROPE)
+        self.assertTrue(torch.equal(before[2][:, :512], after[2][:, :512]))
+        self.assertTrue(torch.equal(before[2][:, 512:], after[2][:, 513:]))
+        self.assertEqual(after[3].size(0), 513)
+        self.assertTrue(torch.equal(before[3], after[3][:512]))
+        for i in (4, 5, 6, 7):
+            self.assertTrue(torch.equal(before[i], after[i]))
+        for x, y in zip(before[8].chunk(2, -1), after[8].chunk(2, -1)):
+            self.assertTrue(torch.equal(x[:, :511], y))
+        self.assertTrue(torch.equal(before[9][:511], after[9]))
 
     def test_group_selection_and_unbiased_gradients(self):
         try:

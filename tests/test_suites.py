@@ -59,7 +59,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_historical_cases_run_early_in_every_round(self):
         qwen = dict(experts=128, topk=8, expert_width=768)
-        ds = dict(experts=256, topk=8, expert_width=512)
+        ds = dict(experts=256, topk=8, expert_width=512, q_rank=1536, kv_rank=512, shared_width=512)
         expected = {
             1: (DENSE, 128, 2123, dict(ffn_width=6144, attention='mha', norm='rmsnorm')),
             2: (QWEN, 512, 2123, qwen),
@@ -196,14 +196,39 @@ class LibraryTests(unittest.TestCase):
                 triples = set()
                 for rows in suite(name, library):
                     design = [(c.tokens, c.params['experts'], c.params['topk'], c.seed, c.params['expert_width'])
-                              for c in rows if c.tokens != 4096]
+                              for c in rows if c.tokens in levels[0]]
                     for i, j in itertools.combinations(range(5), 2):
                         self.assertEqual({(r[i], r[j]) for r in design}, set(itertools.product(levels[i], levels[j])))
-                    self.assertEqual(len(design), len(rows) - int(name == DS))
+                    self.assertEqual(sum(c.tokens == 4096 for c in rows), int(name == DS))
                     triples.update(r[:3] for r in design)
                 self.assertEqual(triples, set(itertools.product(*levels[:3])))
         args = runner.parse(['--expert-width', '767', '769', '--seq-length', '512', '--seed', '2123'])
         self.assertEqual([job.describe()['expert_width'] for job in args.plan], [767, 769])
+
+    def test_moe_variants_and_replay(self):
+        for name, width, slots in [(QWEN, 768, {23: 1856, 26: 2176}),
+                                   (DS, 512, {23: 2048, 29: 2240, 30: 2304})]:
+            expected = []
+            coverage, = suite(name, 'coverage')
+            for slot, t in slots.items():
+                params = dict(experts=64, topk=8, expert_width=width)
+                if name == DS:
+                    params.update(q_rank=1535 if t == 2304 else 1536, kv_rank=513 if t == 2240 else 512,
+                                  shared_width=511 if t == 2048 else 512)
+                flags = ['--model', name, '--seq-length', str(t), '--seed', '2123']
+                for key, value in params.items():
+                    flags.extend(['--' + key.replace('_', '-'), str(value)])
+                job, = runner.parse(flags).plan
+                self.assertEqual(job.case, coverage[slot - 1])
+                self.assertEqual(job.case.params, params)
+                offline.identity(job.describe())
+                expected.append(job.case)
+            for library in cases.SUITES:
+                variants = [c for c in itertools.chain(*suite(name, library))
+                            if c.tokens in MODELS[name].EXTRA_LENGTHS or
+                            any(c.params[k] != default for k, (default, _) in MODELS[name].PARAMETERS.items()
+                                if k in ('q_rank', 'kv_rank', 'shared_width'))]
+                self.assertCountEqual(variants, [] if library == 'baseline' else expected)
 
     def test_reject_conflicts(self):
         for args in (['--expert-width', '765'], ['--model', DS, '--expert-width', '515'],
@@ -216,6 +241,10 @@ class LibraryTests(unittest.TestCase):
                      ['--model', DENSE, '--attention', 'gqa'], ['--model', DENSE, '--norm', 'none'],
                      ['--model', DENSE, '--suite', 'baseline', '--attention', 'mha'],
                      ['--model', QWEN, '--attention', 'mqa'], ['--model', DS, '--norm', 'rmsnorm'],
+                     ['--model', DS, '--seq-length', '2176'], ['--model', QWEN, '--seq-length', '2304'],
+                     ['--model', QWEN, '--shared-width', '511'], ['--model', DS, '--q-rank', '1537'],
+                     ['--model', DS, '--kv-rank', '511'], ['--model', DS, '--shared-width', '513'],
+                     ['--model', DS, '--suite', 'rotation', '--kv-rank', '513'],
                      ['--round', '2'], ['--model', QWEN, QWEN]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 runner.parse(args)
@@ -538,7 +567,13 @@ class TensorTests(unittest.TestCase):
                     self.assertEqual(tuple(ref['dW1'].shape), (experts, 2048, 2 * width))
                     self.assertEqual(tuple(ref['dW2'].shape), (experts, width, 2048))
                     if job.model == DS:
-                        self.assertEqual(tuple(ref['dWs1'].shape), (2048, 1024))
+                        q, kv, shared = (case.params[k] for k in ('q_rank', 'kv_rank', 'shared_width'))
+                        self.assertEqual(ref['dWqa'].shape, (2048, q))
+                        self.assertEqual(ref['dWqb'].shape, (q, spec.HEADS * spec.QK))
+                        self.assertEqual(ref['dWkva'].shape, (2048, kv + spec.ROPE))
+                        self.assertEqual(ref['dWkvb'].shape, (kv, spec.HEADS * (spec.NOPE + spec.VALUE)))
+                        self.assertEqual(ref['dWs1'].shape, (2048, 2 * shared))
+                        self.assertEqual(ref['dWs2'].shape, (shared, 2048))
                     self.assertEqual(ref['gmm1'].size(0), case.tokens * case.params['topk'])
                 self.assertEqual(nonfinite_keys(spec.KEYS, ref), [])
                 self.assertEqual(differences(spec, ref, model.run()), [])

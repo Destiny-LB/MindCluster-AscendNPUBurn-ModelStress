@@ -3,14 +3,14 @@
   "suite": "baseline",
   "rounds": [
     [
-      {"tokens": 2048, "seed": 2124, "experts": 256, "topk": 8, "expert_width": 512},
-      {"tokens": 4096, "seed": 2123, "experts": 256, "topk": 8, "expert_width": 512},
-      {"tokens": 128, "seed": 2123, "experts": 256, "topk": 8, "expert_width": 512},
-      {"tokens": 128, "seed": 2124, "experts": 256, "topk": 8, "expert_width": 512},
-      {"tokens": 512, "seed": 2123, "experts": 256, "topk": 8, "expert_width": 512},
-      {"tokens": 512, "seed": 2124, "experts": 256, "topk": 8, "expert_width": 512},
-      {"tokens": 2048, "seed": 2123, "experts": 256, "topk": 8, "expert_width": 512},
-      {"tokens": 4096, "seed": 2124, "experts": 256, "topk": 8, "expert_width": 512}
+      {"tokens": 2048, "seed": 2124, "experts": 256, "topk": 8, "expert_width": 512, "q_rank": 1536, "kv_rank": 512, "shared_width": 512},
+      {"tokens": 4096, "seed": 2123, "experts": 256, "topk": 8, "expert_width": 512, "q_rank": 1536, "kv_rank": 512, "shared_width": 512},
+      {"tokens": 128, "seed": 2123, "experts": 256, "topk": 8, "expert_width": 512, "q_rank": 1536, "kv_rank": 512, "shared_width": 512},
+      {"tokens": 128, "seed": 2124, "experts": 256, "topk": 8, "expert_width": 512, "q_rank": 1536, "kv_rank": 512, "shared_width": 512},
+      {"tokens": 512, "seed": 2123, "experts": 256, "topk": 8, "expert_width": 512, "q_rank": 1536, "kv_rank": 512, "shared_width": 512},
+      {"tokens": 512, "seed": 2124, "experts": 256, "topk": 8, "expert_width": 512, "q_rank": 1536, "kv_rank": 512, "shared_width": 512},
+      {"tokens": 2048, "seed": 2123, "experts": 256, "topk": 8, "expert_width": 512, "q_rank": 1536, "kv_rank": 512, "shared_width": 512},
+      {"tokens": 4096, "seed": 2124, "experts": 256, "topk": 8, "expert_width": 512, "q_rank": 1536, "kv_rank": 512, "shared_width": 512}
     ]
   ]
 }

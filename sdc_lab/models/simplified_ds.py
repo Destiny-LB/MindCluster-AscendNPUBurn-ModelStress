@@ -1,8 +1,9 @@
 """Single BF16 DeepSeek-V3-style MoE block. Expanded MLA, no cache or optimizer."""
 from ._common import Checkpoints, rms_norm
-from ._moe import init_moe, resize_experts
+from ._moe import init_moe, resize_channels, resize_experts
 
 LENGTHS = (128, 512, 2048, 4096)
+EXTRA_LENGTHS = (2240, 2304)
 SMOKE_LENGTH = 512
 H, HEADS = 2048, 16
 Q_RANK, KV_RANK = 1536, 512
@@ -12,7 +13,10 @@ EXPERTS, WIDTH, TOP_K = 256, 512, 8
 GROUPS, ACTIVE_GROUPS = 8, 4
 ROUTE_SCALE = 2.5
 PARAMETERS = {'experts': (EXPERTS, (64, 128, 256)), 'topk': (TOP_K, (2, 4, 8)),
-              'expert_width': (WIDTH, range(WIDTH - 2, WIDTH + 3))}
+              'expert_width': (WIDTH, range(WIDTH - 2, WIDTH + 3)),
+              'q_rank': (Q_RANK, (Q_RANK - 1, Q_RANK)),
+              'kv_rank': (KV_RANK, (KV_RANK, KV_RANK + 1)),
+              'shared_width': (WIDTH, (WIDTH - 1, WIDTH))}
 
 FWD = ('q_latent kv_latent Q K V proj router router_scores ids prob gmm1 swiglu expert '
        'combine shared out').split()
@@ -48,7 +52,8 @@ def route(logits, bias, topk=TOP_K, *, capture=None):
 
 
 class Model:
-    def __init__(self, tokens, seed, *, experts=EXPERTS, topk=TOP_K, expert_width=WIDTH):
+    def __init__(self, tokens, seed, *, experts=EXPERTS, topk=TOP_K, expert_width=WIDTH,
+                 q_rank=Q_RANK, kv_rank=KV_RANK, shared_width=WIDTH):
         self.num_experts, self.topk = experts, topk
         self.tokens = tokens
         torch.manual_seed(seed)
@@ -73,10 +78,24 @@ class Model:
         self.sin = angles.sin().to(device, bf)
         self.mask = torch.ones(tokens, tokens, dtype=torch.bool).triu(1).to(device)
 
+        # Resize after all default draws to preserve x, dy, bias and unrelated weights.
+        qa, qb, kva, kvb, wo, wr, w1, w2, ws1, ws2 = self.weights
         if expert_width != WIDTH:
-            i = DW.index('dW1')
-            routed = resize_experts(torch, self.weights[i], self.weights[i + 1], expert_width)
-            self.weights = self.weights[:i] + routed + self.weights[i + 2:]
+            w1, w2 = resize_experts(torch, w1, w2, expert_width)
+        if q_rank != Q_RANK or kv_rank != KV_RANK:
+            with torch.no_grad():
+                if q_rank != Q_RANK:
+                    qa = resize_channels(torch, qa, 1, q_rank)
+                    qb = resize_channels(torch, qb, 0, q_rank)
+                if kv_rank != KV_RANK:
+                    # The last ROPE channels are independent of the latent rank.
+                    latent, rotary = kva.split((KV_RANK, ROPE), -1)
+                    kva = torch.cat((resize_channels(torch, latent, 1, kv_rank), rotary), -1)
+                    kvb = resize_channels(torch, kvb, 0, kv_rank)
+            qa, qb, kva, kvb = (w.detach().requires_grad_() for w in (qa, qb, kva, kvb))
+        if shared_width != WIDTH:
+            ws1, ws2 = resize_experts(torch, ws1, ws2, shared_width)
+        self.weights = (qa, qb, kva, kvb, wo, wr, w1, w2, ws1, ws2)
 
     def rope(self, x):
         # Adjacent real/imaginary pairs, broadcast across heads.
@@ -87,7 +106,7 @@ class Model:
         qa, qb, kva, kvb, wo = self.weights[:5]
         t = self.tokens
         q_latent = capture('q_latent', x @ qa)
-        kv_latent, k_rot = (x @ kva).split([KV_RANK, ROPE], -1)
+        kv_latent, k_rot = (x @ kva).split([kvb.size(0), ROPE], -1)
         kv_latent = capture('kv_latent', kv_latent)
         q = (rms_norm(q_latent, bf) @ qb).view(1, t, HEADS, QK).transpose(1, 2)
         kv = (rms_norm(kv_latent, bf) @ kvb).view(1, t, HEADS, NOPE + VALUE).transpose(1, 2)

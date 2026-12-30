@@ -5,24 +5,23 @@ REQUIRED = ('npu_grouped_matmul', 'npu_fusion_attention', 'npu_moe_token_permute
             'npu_moe_compute_expert_tokens', 'npu_moe_token_unpermute')
 
 
+def resize_channels(torch, x, axis, width):
+    """Keep the leading channels and initialize only the extra ones."""
+    if width <= x.size(axis):
+        return x.narrow(axis, 0, width).contiguous()
+    shape = list(x.shape)
+    shape[axis] = width - x.size(axis)
+    extra = torch.randn(shape, device=x.device, dtype=x.dtype) * .02
+    return torch.cat([x, extra], dim=axis)
+
+
 def resize_experts(torch, gate_up, down, width):
-    """Resize only routed channels after generating all inputs at the default width."""
-    original = down.size(1)
-
-    def resize(x, axis):
-        if width < original:
-            return x.narrow(axis, 0, width).contiguous()
-        shape = list(x.shape)
-        shape[axis] = width - original
-        extra = torch.randn(shape, device=x.device, dtype=x.dtype) * .02
-        return torch.cat([x, extra], dim=axis)
-
+    """Resize paired SwiGLU projections, with or without a leading expert axis."""
     with torch.no_grad():
-        # Gate and Up share the same channel indices as the Down projection.
         gate, up = gate_up.chunk(2, dim=-1)
-        gate_up = torch.cat([resize(gate, 2), resize(up, 2)], dim=2)
-        down = resize(down, 1)
-    return gate_up.requires_grad_(), down.requires_grad_()
+        gate_up = torch.cat([resize_channels(torch, x, -1, width) for x in (gate, up)], dim=-1)
+        down = resize_channels(torch, down, -2, width)
+    return gate_up.requires_grad_(), down.detach().requires_grad_()
 
 
 def init_moe(index):
