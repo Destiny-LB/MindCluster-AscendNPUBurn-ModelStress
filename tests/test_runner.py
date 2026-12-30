@@ -33,7 +33,7 @@ class RunnerTests(unittest.TestCase):
     def test_qwen_defaults(self):
         args = runner.parse([])
         spec = runner.MODELS[args.model]
-        self.assertEqual(args.model, 'simplified_qwen3')
+        self.assertEqual(args.model, 'simplified_qwen')
         self.assertEqual(args.seq_length, [128, 512, 2048, 4096])
         self.assertEqual(args.seed, [2123, 2124])
         self.assertEqual(len(set(spec.KEYS)), 28)

@@ -1,5 +1,5 @@
 {
-  "model": "simplified_qwen3",
+  "model": "simplified_qwen",
   "suite": "baseline",
   "rounds": [
     [

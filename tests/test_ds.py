@@ -3,12 +3,12 @@ import unittest
 from unittest.mock import patch
 
 from sdc_lab import runner
-from sdc_lab.models import simplified_ds3 as ds
+from sdc_lab.models import simplified_ds as ds
 
 
-class DS3Tests(unittest.TestCase):
+class DSTests(unittest.TestCase):
     def test_model_contract(self):
-        args = runner.parse(['--model', 'simplified_ds3'])
+        args = runner.parse(['--model', 'simplified_ds'])
         self.assertIs(runner.MODELS[args.model], ds)
         self.assertEqual(args.seq_length, [128, 512, 2048, 4096])
         self.assertEqual([len(ds.FWD), len(ds.BWD), len(ds.DW)], [16, 20, 10])

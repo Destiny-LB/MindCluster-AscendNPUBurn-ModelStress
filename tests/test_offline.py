@@ -33,7 +33,7 @@ class OfflineTests(unittest.TestCase):
                device='Ascend910B4', status='PASS'):
         path = self.root / name
         path.mkdir()
-        model = 'simplified_ds3'
+        model = 'simplified_ds'
         spec = MODELS[model]
         plan = [dict(model=model, round=r, slot=i, seed=seed, tokens=128,
                      experts=256, topk=8, expert_width=512)

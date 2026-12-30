@@ -16,7 +16,7 @@ def parse(argv=None):
     p = argparse.ArgumentParser(
         description='Single-NPU model stress testing for silent data corruption',
         epilog='Offline comparison: main.py --compare --reference DIR --target DIR [DIR ...]')
-    p.add_argument('--model', nargs='+', choices=[*sorted(MODELS), 'all'], default=['simplified_qwen3'])
+    p.add_argument('--model', nargs='+', choices=[*sorted(MODELS), 'all'], default=['simplified_qwen'])
     p.add_argument('--list-models', action='store_true', help='List registered models and exit')
     p.add_argument('--suite', choices=SUITES, help='Run a saved suite once unless --duration is set')
     p.add_argument('--round', type=int, help='Select one rotation round (1-based)')

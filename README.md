@@ -30,7 +30,7 @@ python3 main.py --model all --suite coverage --device "$D" --smoke
 python3 main.py --model all --suite coverage --device "$D"
 ```
 
-只想先验证一组前反向计算时，可以运行 `python3 main.py --model simplified_qwen3 --device "$D" --smoke`。
+只想先验证一组前反向计算时，可以运行 `python3 main.py --model simplified_qwen --device "$D" --smoke`。
 
 ## 选择模型和用例集
 
@@ -39,20 +39,20 @@ python3 main.py --model all --suite coverage --device "$D"
 | 模型 | 主要计算路径 | 前向检查点 | 中间梯度 | 权重梯度 |
 |---|---|---:|---:|---:|
 | [simplified_dense](sdc_lab/models/simplified_dense.py) | 多头注意力、全连接 SwiGLU、普通矩阵乘 | 10 | 14 | 4 |
-| [simplified_qwen3](sdc_lab/models/simplified_qwen3.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 10 | 13 | 5 |
-| [simplified_ds3](sdc_lab/models/simplified_ds3.py) | 多头潜在注意力（MLA）、分组路由、共享专家和路由专家 | 16 | 20 | 10 |
+| [simplified_qwen](sdc_lab/models/simplified_qwen.py) | 分组查询注意力、MoE 路由、分组矩阵乘 | 10 | 13 | 5 |
+| [simplified_ds](sdc_lab/models/simplified_ds.py) | 多头潜在注意力（MLA）、分组路由、共享专家和路由专家 | 16 | 20 | 10 |
 
 三个模型在两处 RMSNorm 反向传播中，都检查精度转换前的 FP32 分支梯度（`d_norm1_input_fp32`、`d_norm2_input_fp32`）和转换后、残差相加前的 BF16 分支梯度（`d_norm1_input`、`d_norm2_input`）。这些位置可以分别观察舍入或残差相加可能掩盖的差异。
 
-`d_silu` 记录 SiLU 输出收到的 BF16 梯度，即门控乘法反传后、乘以 SiLU 导数前的梯度。Dense 检查全连接分支，两个 MoE 检查路由专家，DS3 还用 `d_shared_silu` 单独检查共享专家。新增梯度会增加参考存储和逐步比较开销。
+`d_silu` 记录 SiLU 输出收到的 BF16 梯度，即门控乘法反传后、乘以 SiLU 导数前的梯度。Dense 检查全连接分支，两个 MoE 检查路由专家，DS 还用 `d_shared_silu` 单独检查共享专家。新增梯度会增加参考存储和逐步比较开销。
 
-Dense 和 Qwen3 另检查旋转后的 `Q_rope`，DS3 的 `Q` 已包含旋转分量。两个 MoE 模型在专家筛选前检查全部 FP32 `router_scores`，Qwen3 取 Softmax 输出，DS3 取加偏置前的 Sigmoid 输出。其余检查点使用 BF16。
+Dense 和 Qwen 另检查旋转后的 `Q_rope`，DS 的 `Q` 已包含旋转分量。两个 MoE 模型在专家筛选前检查全部 FP32 `router_scores`，Qwen 取 Softmax 输出，DS 取加偏置前的 Sigmoid 输出。其余检查点使用 BF16。
 
-`--model` 可选一个或多个模型，省略时默认使用 `simplified_qwen3`。指定 `all` 时，程序在同一张卡上交替执行各模型的用例。
+`--model` 可选一个或多个模型，省略时默认使用 `simplified_qwen`。指定 `all` 时，程序在同一张卡上交替执行各模型的用例。
 
 [预设用例集](cases/) 默认每组测量 30 秒，按计划执行一遍。下表按全部模型计算，时长不含初始化、建立参考、异常取证和组尾等待。
 
-| `--suite` | 适用场景 | Dense | Qwen3 | DS3 | 合计 | 有效测量时间 |
+| `--suite` | 适用场景 | Dense | Qwen | DS | 合计 | 有效测量时间 |
 |---|---|---:|---:|---:|---:|---:|
 | `baseline` | 对照 4 种序列长度和 2 个种子的组合 | 8 | 8 | 8 | 24 组 | 12 分钟 |
 | `coverage` | 测试 Dense 的长度和宽度边界，覆盖 MoE 的长度、种子、专家数、TopK 和专家宽度组合 | 16 | 36 | 36 | 88 组 | 44 分钟 |
@@ -75,20 +75,20 @@ python3 main.py --model all --suite rotation --round 1 --device "$D"
 | 轮内序号 | 模型 | Tokens | Seed | 参数 |
 |---|---|---:|---:|---|
 | 1 | Dense | 128 | 2123 | FFN 宽度 6144 |
-| 2 | Qwen3 | 512 | 2123 | 128 专家，TopK 8，宽度 768 |
-| 3 | DS3 | 2048 | 2124 | 256 专家，TopK 8，宽度 512 |
-| 5 | Qwen3 | 512 | 2124 | 128 专家，TopK 8，宽度 768 |
-| 6 | DS3 | 4096 | 2123 | 256 专家，TopK 8，宽度 512 |
-| 8 | Qwen3 | 2048 | 2124 | 128 专家，TopK 8，宽度 768 |
+| 2 | Qwen | 512 | 2123 | 128 专家，TopK 8，宽度 768 |
+| 3 | DS | 2048 | 2124 | 256 专家，TopK 8，宽度 512 |
+| 5 | Qwen | 512 | 2124 | 128 专家，TopK 8，宽度 768 |
+| 6 | DS | 4096 | 2123 | 256 专家，TopK 8，宽度 512 |
+| 8 | Qwen | 2048 | 2124 | 128 专家，TopK 8，宽度 768 |
 
 每组 30 秒且无跳过时，前三组有效测量共 90 秒，前八组共 4 分钟。随后继续其余用例。单次未复现不能排除故障。选择部分模型或调整模型顺序时，以 `--list-cases` 为准。省略 `--suite` 的手动计划仍按原顺序运行。
 
 ### 复测指定配置
 
-从异常报告中取出模型名、序列长度、种子和模型参数，省略 `--suite` 即可单独复测。下例对一个 Qwen3 配置测量 60 秒。
+从异常报告中取出模型名、序列长度、种子和模型参数，省略 `--suite` 即可单独复测。下例对一个 Qwen 配置测量 60 秒。
 
 ```bash
-python3 main.py --model simplified_qwen3 --device "$D" \
+python3 main.py --model simplified_qwen --device "$D" \
     --seq-length 512 --seed 2123 --experts 128 --topk 8 --expert-width 768 \
     --duration 60 --case-duration 60
 ```
@@ -100,9 +100,9 @@ python3 main.py --model simplified_qwen3 --device "$D" \
 | `--seq-length` | 全部 | 128、512、2048、4096，Dense 另支持 127、129、511、513、2047、2049 |
 | `--seed` | 全部 | 0 到 2⁶³−1，常规压测默认使用 2123 和 2124 |
 | `--ffn-width` | Dense | 6142 至 6146 |
-| `--experts` | Qwen3、DS3 | 64、128、256 |
-| `--topk` | Qwen3、DS3 | 2、4、8 |
-| `--expert-width` | Qwen3、DS3 | Qwen3 为 766 至 770，DS3 为 510 至 514，仅调整路由专家 |
+| `--experts` | Qwen、DS | 64、128、256 |
+| `--topk` | Qwen、DS | 2、4、8 |
+| `--expert-width` | Qwen、DS | Qwen 为 766 至 770，DS 为 510 至 514，仅调整路由专家 |
 
 ## 自比较如何判定异常
 
@@ -128,6 +128,8 @@ python3 main.py --model simplified_qwen3 --device "$D" \
 - **异常位置**可查 `DETAIL` 中的检查点、首个差异坐标、数据类型、期望值、实际值和异或值（BF16 为 4 位十六进制，FP32 为 8 位）。`CASE_DONE` 给出该组的异常步数、最长连续异常步数及检查点组合。每组只记录首次测量异常的 `MISMATCH` 事件，不能用事件条数代替异常步数。
 
 ## 离线横向比较
+
+离线比较请使用同一提交生成的报告。模型更名会改变报告中的模型标识和源码摘要，历史报告请用生成时的代码复核。
 
 同一张卡如果每次都算出相同的错误结果，自比较可能通过。可以在相同环境下用相同的用例集分别压测基准卡和目标卡，再比较两次运行保存的输入和参考结果。比较过程只需要 Python 标准库，不占用 NPU。
 

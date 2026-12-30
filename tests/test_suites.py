@@ -17,8 +17,8 @@ from sdc_lab.models import MODELS
 from sdc_lab.report import counters
 
 DENSE = 'simplified_dense'
-QWEN = 'simplified_qwen3'
-DS3 = 'simplified_ds3'
+QWEN = 'simplified_qwen'
+DS = 'simplified_ds'
 
 
 def suite(model, name):
@@ -37,7 +37,7 @@ class LibraryTests(unittest.TestCase):
                 self.assertTrue(set(spec.FP32) <= set(spec.KEYS))
                 self.assertTrue({'d_norm2_input_fp32', 'd_norm2_input', 'd_silu'} <= set(spec.BWD))
                 self.assertNotIn('d_silu', spec.FP32)
-                self.assertEqual('d_shared_silu' in spec.BWD, name == DS3)
+                self.assertEqual('d_shared_silu' in spec.BWD, name == DS)
                 self.assertEqual(len(spec.KEYS), len(set(spec.KEYS)))
 
     def test_saved_suites(self):
@@ -45,7 +45,7 @@ class LibraryTests(unittest.TestCase):
         for model, expected, counts in (
             (DENSE, 16, [13]*3),
             (QWEN, 36, [22]*3),
-            (DS3, 36, [22]*3),
+            (DS, 36, [22]*3),
         ):
             with self.subTest(model=model):
                 files = (cases.LIBRARY / model).glob('*.json')
@@ -63,9 +63,9 @@ class LibraryTests(unittest.TestCase):
         expected = {
             1: (DENSE, 128, 2123, dict(ffn_width=6144)),
             2: (QWEN, 512, 2123, qwen),
-            3: (DS3, 2048, 2124, ds),
+            3: (DS, 2048, 2124, ds),
             5: (QWEN, 512, 2124, qwen),
-            6: (DS3, 4096, 2123, ds),
+            6: (DS, 4096, 2123, ds),
             8: (QWEN, 2048, 2124, qwen),
         }
         for name in cases.SUITES:
@@ -88,7 +88,7 @@ class LibraryTests(unittest.TestCase):
             runner.parse(['--suite', 'legacy'])
 
     def test_rotation_membership(self):
-        for model, unique in ((DENSE, 33), (QWEN, 60), (DS3, 62)):
+        for model, unique in ((DENSE, 33), (QWEN, 60), (DS, 62)):
             with self.subTest(model=model):
                 coverage, = suite(model, 'coverage')
                 rounds = suite(model, 'rotation')
@@ -111,7 +111,7 @@ class LibraryTests(unittest.TestCase):
     def test_moe_rotation_anchors(self):
         anchors = {
             QWEN: {(512, 128, 8, 2123, 768), (512, 128, 8, 2124, 768), (2048, 128, 8, 2124, 768)},
-            DS3: {(2048, 256, 8, 2124, 512), (4096, 256, 8, 2123, 512)},
+            DS: {(2048, 256, 8, 2124, 512), (4096, 256, 8, 2123, 512)},
         }
         for name, fixed in anchors.items():
             seen = set()
@@ -123,14 +123,14 @@ class LibraryTests(unittest.TestCase):
                 seen.update(batch)
 
     def test_instance_parameters_do_not_replace_methods_or_change_defaults(self):
-        for name in (DS3, QWEN):
+        for name in (DS, QWEN):
             spec = MODELS[name]
             with self.subTest(model=name), patch.dict(vars(spec), torch=MagicMock(), device='npu:0', bf=None):
                 a = spec.Model(128, 2123, experts=64, topk=2)
                 b = spec.Model(128, 2123)
                 self.assertEqual((a.num_experts, a.topk), (64, 2))
-                self.assertEqual((b.num_experts, b.topk), (256 if name == DS3 else 128, 8))
-                if name == DS3:
+                self.assertEqual((b.num_experts, b.topk), (256 if name == DS else 128, 8))
+                if name == DS:
                     self.assertTrue(callable(a.experts))
 
     def test_plan(self):
@@ -141,8 +141,8 @@ class LibraryTests(unittest.TestCase):
         for n in (1, 2, 3):
             one = runner.parse(['--model', 'all', '--suite', 'rotation', '--round', str(n)])
             self.assertEqual(one.plan, [j for j in args.plan if j.round == n])
-            self.assertEqual(Counter(j.model for j in one.plan), {DENSE: 13, QWEN: 22, DS3: 22})
-        last = runner.parse(['--model', QWEN, DS3, '--suite', 'rotation', '--round', '3'])
+            self.assertEqual(Counter(j.model for j in one.plan), {DENSE: 13, QWEN: 22, DS: 22})
+        last = runner.parse(['--model', QWEN, DS, '--suite', 'rotation', '--round', '3'])
         self.assertEqual(len(last.plan), 44)
         args = runner.parse(['--model', DENSE, '--seq-length', '127', '--ffn-width', '6143', '6145'])
         self.assertEqual(len(args.plan), 4)
@@ -161,7 +161,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(runner.parse([]).case_duration, 60)
 
     def test_joint_coverage(self):
-        for name, width in ((QWEN, 768), (DS3, 512)):
+        for name, width in ((QWEN, 768), (DS, 512)):
             levels = [(128, 512, 2048), (64, 128, 256), (2, 4, 8), (2123, 2124, 2125),
                       range(width - 2, width + 3)]
             for library in ('coverage', 'rotation'):
@@ -171,20 +171,20 @@ class LibraryTests(unittest.TestCase):
                               for c in rows if c.tokens != 4096]
                     for i, j in itertools.combinations(range(5), 2):
                         self.assertEqual({(r[i], r[j]) for r in design}, set(itertools.product(levels[i], levels[j])))
-                    self.assertEqual(len(design), len(rows) - int(name == DS3))
+                    self.assertEqual(len(design), len(rows) - int(name == DS))
                     triples.update(r[:3] for r in design)
                 self.assertEqual(triples, set(itertools.product(*levels[:3])))
         args = runner.parse(['--expert-width', '767', '769', '--seq-length', '512', '--seed', '2123'])
         self.assertEqual([job.describe()['expert_width'] for job in args.plan], [767, 769])
 
     def test_reject_conflicts(self):
-        for args in (['--expert-width', '765'], ['--model', DS3, '--expert-width', '515'],
+        for args in (['--expert-width', '765'], ['--model', DS, '--expert-width', '515'],
                      ['--suite', 'coverage', '--expert-width', '768'], ['--case-duration', '0'],
-                     ['--model', 'all', '--topk', '4'], ['--model', DS3, '--experts', '65'],
+                     ['--model', 'all', '--topk', '4'], ['--model', DS, '--experts', '65'],
                      ['--model', QWEN, '--topk', '0'], ['--model', QWEN, '--seq-length', '127'],
                      ['--model', DENSE, '--ffn-width', '0'], ['--suite', 'rotation', '--seed', '1'],
                      ['--model', 'all', '--suite', 'rotation', '--round', '4'],
-                     ['--model', QWEN, DS3, '--suite', 'rotation', '--round', '4'],
+                     ['--model', QWEN, DS, '--suite', 'rotation', '--round', '4'],
                      ['--round', '2'], ['--model', QWEN, QWEN]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 runner.parse(args)
@@ -216,7 +216,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_multimodel_error_and_report(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
-            stack.enter_context(patch.object(sys, 'argv', ['main.py', '--model', QWEN, DS3, DENSE,
+            stack.enter_context(patch.object(sys, 'argv', ['main.py', '--model', QWEN, DS, DENSE,
                                                         '--suite', 'baseline', '--smoke', '--no-digest', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             for spec in MODELS.values():
@@ -234,7 +234,7 @@ class LibraryTests(unittest.TestCase):
             events = [json.loads(s) for s in (path/'events.jsonl').read_text().splitlines()]
             self.assertEqual((info['status'], info['cases'], info['steps'], info['errors']),
                              ('MISMATCH', 24, 72, 1))
-            self.assertEqual([info['by_model'][m]['errors'] for m in (QWEN, DS3, DENSE)], [1, 0, 0])
+            self.assertEqual([info['by_model'][m]['errors'] for m in (QWEN, DS, DENSE)], [1, 0, 0])
             done = [e for e in events if e['kind']=='CASE_DONE']
             self.assertEqual([e['case_errors'] for e in done], [1] + [0]*23)
             for event, job in zip(done, plan):
@@ -493,7 +493,7 @@ class TensorTests(unittest.TestCase):
                     del fp32, bf16
                 gate = 'd_gate_up' if job.model == DENSE else 'd_gmm1'
                 self.assertEqual(ref['d_silu'].shape, ref[gate].chunk(2, -1)[0].shape)
-                if job.model == DS3:
+                if job.model == DS:
                     self.assertEqual(ref['d_shared_silu'].shape, ref['d_shared_gate'].chunk(2, -1)[0].shape)
                 if job.model == DENSE:
                     self.assertEqual(tuple(ref['dWgate_up'].shape), (2048, 2*case.params['ffn_width']))
@@ -501,7 +501,7 @@ class TensorTests(unittest.TestCase):
                     width, experts = case.params['expert_width'], case.params['experts']
                     self.assertEqual(tuple(ref['dW1'].shape), (experts, 2048, 2 * width))
                     self.assertEqual(tuple(ref['dW2'].shape), (experts, width, 2048))
-                    if job.model == DS3:
+                    if job.model == DS:
                         self.assertEqual(tuple(ref['dWs1'].shape), (2048, 1024))
                     self.assertEqual(ref['gmm1'].size(0), case.tokens * case.params['topk'])
                 self.assertEqual(nonfinite_keys(spec.KEYS, ref), [])
