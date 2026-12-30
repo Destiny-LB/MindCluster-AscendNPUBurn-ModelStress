@@ -221,7 +221,7 @@ python3 main.py --model simplified_qwen --device "$D" \
 | `--kv-rank` | DS | 512（默认）、513 |
 | `--shared-width` | DS | 511、512（默认） |
 
-复测 DS 的第 29 组时需明确指定 KV 投影秩。只指定长度会采用默认秩。
+下例复测 `baseline` 中 DS 的第 10 组（`--model all` 时为第 30 组）。需显式指定 `--kv-rank 513`，只指定长度会使用默认秩 512。
 
 ```bash
 python3 main.py --model simplified_ds --device "$D" --seq-length 2240 --seed 2123 \
@@ -268,11 +268,13 @@ python3 main.py --compare --reference "${REF:?}" --target "${TARGET:?}" --output
 - 双方必须独立完成自比较并得到 `PASS`，至少跑完一遍完整计划。默认保存每组输入、权重和参考检查点的 SHA-256 摘要。使用 `--no-digest` 或仅执行 `--check-env` 的报告无法比较。
 - 设备型号、架构、Python、PyTorch、torch_npu、CANN、驱动版本和模型源码必须一致。用例集、模型、轮次、全部参数和各配置执行次数也必须一致。允许执行顺序、设备编号、时长和步数不同。
 - 两侧报告都必须包含字符串 `args.label`。未指定 `--label` 时写入空字符串，两张卡的标签可以不同。`summary.json` 中的 `checkpoints` 必须列出计划中的全部模型和路径，检查点名称须与模型定义一致，不能缺失、重复或多出。
-- 缺少上述字段、检查点不完整，或运行环境版本为空、为 `unknown` 时，该报告的比较结果为 `INCONCLUSIVE`（退出码 3）。无法获取 torch_npu 版本时，自比较仍可运行，报告中的 `env.torch_npu` 为 `null`。
+- 缺少上述字段、检查点不完整，或运行环境版本为空、为 `unknown` 时，该报告的比较结果为 `INCONCLUSIVE`。无法获取 torch_npu 版本时，自比较仍可运行，报告中的 `env.torch_npu` 为 `null`。
 - 容器内需能读取宿主机驱动的 `version.info`。默认目录为 `/usr/local/Ascend/driver`，也可通过 `ASCEND_DRIVER_HOME` 指定。缺失时横向比较会返回 `INCONCLUSIVE`。检查点变更后请用同一份模型代码重新采集两侧报告。
 - 每组先比较输入和权重，只有一致时才比较参考输出。摘要可定位到具体张量，无法还原差异元素的坐标。
 
 比较结果单独写入 `results/compare_<UTC时间>/summary.json`。查看 `targets` 中每张目标卡的状态及 `cases` 中的差异键 `keys`。
+
+一次比较多个目标时，程序按 `MISMATCH` > `INPUT_MISMATCH` > `INCONCLUSIVE` > `INCOMPATIBLE` > `PASS` 的优先级确定整体状态，并按下表返回对应退出码。例如，一个目标为 `MISMATCH`，另一个为 `INCONCLUSIVE` 时，整体状态为 `MISMATCH`，退出码为 2。
 
 | 状态 | 退出码 | 含义 |
 |---|---:|---|
