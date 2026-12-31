@@ -61,13 +61,13 @@ probe=("${PY:-python3}" -u main.py --model "${models[@]}" --device "${D:?}" --la
 "${probe[@]}" "${selection[@]}" --smoke
 ```
 
-核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps 为计划中每组 3×window 之和（无 window 时按 1），从 args.models 读取模型列表，按 checkpoints[模型名][路径] 核对检查点（完整 Block 的路径名为 block），逐模型核对 by_model。全模型 baseline 共 54 组，每个模型各 18 组。前 24 组为核心用例，后 30 组为扩展用例。完整 rotation 共 171 组。轮换每轮 57 组（Dense 13、Qwen 22、DS 22），单轮冒烟应完成 171 步，完整三轮冒烟应完成 513 步。全模型 baseline 冒烟 1389 步（Dense 525、Qwen 432、DS 432）。完整 Block 检查点数 Dense 28、DS 46、Qwen 30。两个 MoE 模型均检查路由权重梯度 `d_prob` 与路由专家的 `d_swiglu`。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，完整 Block 其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
+核对 `summary.json`，冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps 为计划中每组 3×window 之和（无 window 时按 1），从 args.models 读取模型列表，按 checkpoints[模型名][路径] 核对检查点（完整 Block 的路径名为 block），逐模型核对 by_model。全模型 baseline 共 54 组，每个模型各 18 组。前 24 组为核心用例，后 30 组为扩展用例。完整 rotation 共 180 组。每轮 60 组（Dense 14、Qwen 23、DS 23），第 1、2、3 轮冒烟分别完成 651、651、741 步，三轮合计 2043 步。全模型 baseline 冒烟 1389 步（Dense 525、Qwen 432、DS 432）。完整 Block 检查点数 Dense 28、DS 46、Qwen 30。两个 MoE 模型均检查路由权重梯度 `d_prob` 与路由专家的 `d_swiglu`。三模型的 `d_norm1_input_fp32`、`d_norm2_input_fp32` 和两个 MoE 模型的 `router_scores` 为 FP32，完整 Block 其余为 BF16。检查两处归一化输入梯度时区分精度转换前后的分支。SiLU 输出梯度 `d_silu` 与 DS 共享专家的 `d_shared_silu` 单独统计。冒烟或环境验证中止时保留证据，未经委托不升级到正式压测。
 
 全模型 baseline 第 4、10、16 组为 Dense 独立 FFN 前向，分别检查 FP16、BF16、FP32 的 gate_up、swiglu、out。第 12、18 组为 DS 独立 MLA，分别使用 FP16 unit 和 BF16 scaled，均为 8192 tokens、hidden 12288、window 64。核对 kv_proj、kv、k_rope、d_kv_proj、dWkva 五项。第 14、23 组为 Qwen 的 gmm_dx（512 tokens、128 专家）和 gmm_dw（2048 tokens、16 专家），均为 BF16、TopK 8、专家宽度 768、窗口 64。两者都检查 gmm1、out、d_gmm1，第四项分别是 d_permuted 和 dW1。d_permuted 是 GMM1 输入梯度，与整层 dx 分开记录。
 
-每步对应一次 FFN 前向、一次 MLA 投影及权重梯度或一次 GMM 目标梯度计算，冒烟每组 3 个窗口。报告时列出 path、该组全部模型参数、window、seed、case_steps、case_errors、首个差异及参考状态，分别统计 FFN、MLA、gmm_dx、gmm_dw 和完整 Block。rotation 和省略套件的手动默认计划均不含上述连续计算路径。若两卡均 PASS，可用横向比较检查稳定差异。
+每步对应一次 FFN 前向、一次 MLA 投影及权重梯度或一次 GMM 目标梯度计算，冒烟每组 3 个窗口。报告时列出 path、该组全部模型参数、window、seed、case_steps、case_errors、首个差异及参考状态，分别统计 FFN、MLA、gmm_dx、gmm_dw 和完整 Block。全模型 rotation 每轮第 10 至 12 组依次为 FFN、GMM、MLA，GMM 第 1 轮为 `gmm_dw`，第 2、3 轮为 `gmm_dx`。第 3 轮第 23、24 组另有 `gmm_dw` 和 MLA。省略套件和路径的手动默认计划仅运行完整 Block。若两卡均 PASS，可用横向比较检查稳定差异。
 
-用户要求按用例库正式压测一遍时，冒烟通过后运行下列命令。`baseline` 默认每组 30 秒，全模型有效测量 27 分钟，单模型 9 分钟。`rotation` 默认每组 30 秒，全模型单轮有效测量 28 分 30 秒，完整三轮 85 分 30 秒。只有用户另行指定单组时长时才追加 `--case-duration`。不要自动附加总时长。若明确指定总时长，追加 `--duration`，所有模型共享预算，可能截断最后一组或重复执行计划。核对实际完成的用例，不能将截短的测量描述为完整覆盖。
+用户要求按用例库正式压测一遍时，冒烟通过后运行下列命令。`baseline` 默认每组 30 秒，全模型有效测量 27 分钟，单模型 9 分钟。`rotation` 默认每组 30 秒，全模型单轮有效测量 30 分钟，完整三轮 90 分钟。只有用户另行指定单组时长时才追加 `--case-duration`。不要自动附加总时长。若明确指定总时长，追加 `--duration`，所有模型共享预算，可能截断最后一组或重复执行计划。核对实际完成的用例，不能将截短的测量描述为完整覆盖。
 
 ```bash
 "${probe[@]}" "${selection[@]}"

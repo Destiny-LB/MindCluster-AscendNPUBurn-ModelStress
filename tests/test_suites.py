@@ -25,6 +25,10 @@ def suite(model, name):
     return cases.load_suite(model, MODELS[model], name)
 
 
+def block_cases(rows):
+    return [c for c in rows if 'path' not in c.params]
+
+
 def identity(case):
     return tuple(sorted(case.describe().items()))
 
@@ -53,8 +57,6 @@ class LibraryTests(unittest.TestCase):
                             if c.seed != 2124 or c.tokens not in replaced]
                 self.assertCountEqual([c for c in baseline[:8] if 'path' not in c.params], defaults)
                 self.assertTrue(all('path' not in c.params for c in baseline[8:]))
-                rounds = suite(model, 'rotation')
-                self.assertEqual(list(map(len, rounds)), [13 if model == DENSE else 22] * 3)
 
     def test_historical_cases_run_early_in_every_round(self):
         qwen = dict(experts=128, topk=8, expert_width=768)
@@ -88,13 +90,26 @@ class LibraryTests(unittest.TestCase):
             runner.parse(['--suite', name])
 
     def test_rotation_membership(self):
-        for model, unique in ((DENSE, 37), (QWEN, 60), (DS, 62)):
+        for model, unique, paths in (
+            (DENSE, 37, [('ffn',)] * 3),
+            (QWEN, 59, [('gmm_dw',), ('gmm_dx',), ('gmm_dx', 'gmm_dw')]),
+            (DS, 61, [('mla',), ('mla',), ('mla', 'mla')]),
+        ):
             with self.subTest(model=model):
                 rounds = suite(model, 'rotation')
-                counts = Counter(map(identity, itertools.chain(*rounds)))
+                counts = Counter(identity(c) for rows in rounds for c in block_cases(rows))
                 self.assertEqual(len(counts), unique)
                 self.assertTrue(set(counts.values()) <= {1, 3})
-                self.assertTrue(all('path' not in c.params for c in itertools.chain(*rounds)))
+                windows = []
+                for rows, expected in zip(rounds, paths, strict=True):
+                    continuous = [c for c in rows if 'path' in c.params]
+                    self.assertEqual([c.params['path'] for c in continuous], list(expected))
+                    windows.extend(continuous)
+                self.assertEqual(len(set(map(identity, windows))), len(windows))
+                baseline, = suite(model, 'baseline')
+                for case in baseline:
+                    if 'path' in case.params:
+                        self.assertIn(case, windows)
 
     def test_dense_structures(self):
         shared = [
@@ -153,7 +168,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_dense_rotation_boundaries(self):
         levels = [(128, 512, 2048), (-1, 0, 1), (-1, 0, 1)]
-        for rows in suite(DENSE, 'rotation'):
+        for rows in map(block_cases, suite(DENSE, 'rotation')):
             self.assertEqual({c.params['attention'] for c in rows}, {'mha', 'mqa', 'explicit'})
             self.assertEqual({c.params['norm'] for c in rows}, {'rmsnorm', 'layernorm'})
             design = []
@@ -172,7 +187,7 @@ class LibraryTests(unittest.TestCase):
         }
         for name, fixed in anchors.items():
             seen = set()
-            for rows in suite(name, 'rotation'):
+            for rows in map(block_cases, suite(name, 'rotation')):
                 batch = {(c.tokens, c.params['experts'], c.params['topk'], c.seed, c.params['expert_width'])
                          for c in rows}
                 self.assertTrue(fixed <= batch)
@@ -193,14 +208,17 @@ class LibraryTests(unittest.TestCase):
     def test_plan(self):
         args = runner.parse(['--model', 'all', '--suite', 'rotation'])
         self.assertIsNone(args.duration)
-        self.assertEqual(Counter(j.round for j in args.plan), {1: 57, 2: 57, 3: 57})
+        self.assertEqual(Counter(j.round for j in args.plan), {1: 60, 2: 60, 3: 60})
         self.assertEqual([j.model for j in args.plan[:6]], list(MODELS)*2)
-        for n in (1, 2, 3):
+        for n, steps in enumerate((651, 651, 741), 1):
             one = runner.parse(['--model', 'all', '--suite', 'rotation', '--round', str(n)])
             self.assertEqual(one.plan, [j for j in args.plan if j.round == n])
-            self.assertEqual(Counter(j.model for j in one.plan), {DENSE: 13, QWEN: 22, DS: 22})
+            self.assertEqual(Counter(j.model for j in one.plan), {DENSE: 14, QWEN: 23, DS: 23})
+            self.assertEqual(sum(3 * j.case.params.get('window', 1) for j in one.plan), steps)
+            slots = [i for i, j in enumerate(one.plan, 1) if 'path' in j.case.params]
+            self.assertEqual(slots, [10, 11, 12, 23, 24] if n == 3 else [10, 11, 12])
         last = runner.parse(['--model', QWEN, DS, '--suite', 'rotation', '--round', '3'])
-        self.assertEqual(len(last.plan), 44)
+        self.assertEqual(len(last.plan), 46)
         args = runner.parse(['--model', DENSE, '--seq-length', '127', '--ffn-width', '6143', '6145'])
         self.assertEqual(len(args.plan), 4)
         baseline = runner.parse(['--model', 'all', '--suite', 'baseline']).plan
@@ -208,7 +226,7 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(len(set(offline.identity(j.describe()) for j in baseline)), 54)
 
     def test_suite_timing(self):
-        for name, count in [('baseline', 54), ('rotation', 171)]:
+        for name, count in [('baseline', 54), ('rotation', 180)]:
             flags = ['--model', 'all', '--suite', name]
             args = runner.parse(flags)
             self.assertIsNone(args.duration)
@@ -238,7 +256,7 @@ class LibraryTests(unittest.TestCase):
                     if library == 'baseline':
                         self.assertGreaterEqual(total, 91 if name == QWEN else 87)
                     else:
-                        self.assertEqual(sum(c.tokens == 4096 for c in rows), int(name == DS))
+                        self.assertEqual(sum(c.tokens == 4096 for c in block_cases(rows)), int(name == DS))
                     triples.update(r[:3] for r in design)
                 self.assertEqual(len(triples), 11 if library == 'baseline' else 27)
         args = runner.parse(['--expert-width', '767', '769', '--seq-length', '512', '--seed', '2123'])
@@ -380,7 +398,7 @@ class TensorTests(unittest.TestCase):
             report.count_error.assert_called_once_with(reference=True)
 
     def test_rotation_smoke_with_reference_faults(self):
-        """Replay the 171-case schedule with tiny CPU tensors and real comparisons."""
+        """Replay all three rounds with tiny CPU tensors and real comparisons."""
         try:
             import torch
         except ImportError:
@@ -390,6 +408,7 @@ class TensorTests(unittest.TestCase):
         def build(spec, *args, **kwargs):
             case = next(counter)
             calls = itertools.count(1)
+            dtype = {'fp16': torch.float16, 'bf16': torch.bfloat16, 'fp32': torch.float32}[kwargs.get('precision', 'bf16')]
 
             def run():
                 # First case: no consensus. Second: B and C agree.
@@ -397,30 +416,37 @@ class TensorTests(unittest.TestCase):
                 i = next(calls)
                 value = {1: {2: 1, 3: 2}, 2: {2: 1}, 3: {4: 1, 5: 1, 6: 1}}.get(case, {}).get(i, 0)
                 fp32 = getattr(spec, 'FP32', ())
-                result = {k: torch.zeros(4, dtype=torch.float32 if k in fp32 else torch.bfloat16)
+                result = {k: torch.zeros(4, dtype=torch.float32 if k in fp32 else dtype)
                           for k in spec.KEYS}
-                result[spec.DW[0]][-1] = value
+                if value:
+                    result[spec.DW[0]][-1] = value
                 if case == 3 and i >= 5:
                     result[spec.DW[1]][0] = 1
                 return result
 
-            return MagicMock(run=run)
+            def run_window():
+                return (run() for _ in range(kwargs['window']))
+
+            return MagicMock(run=run, run_window=run_window)
 
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(sys, 'argv', [
                 'main.py', '--model', 'all', '--suite', 'rotation', '--smoke', '--no-digest', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            for spec in MODELS.values():
-                stack.enter_context(patch.object(spec, 'setup', return_value={'missing_ops': []}))
-                stack.enter_context(patch.object(spec, 'Model', side_effect=partial(build, spec)))
+            # MLA uses the torch module normally bound by device setup.
+            stack.enter_context(patch.object(MODELS[DS].PATHS['mla'], 'torch', torch, create=True))
+            for model in MODELS.values():
+                for spec in (model, *model.PATHS.values()):
+                    stack.enter_context(patch.object(spec, 'setup', return_value={'missing_ops': []}))
+                    stack.enter_context(patch.object(spec, 'Model', side_effect=partial(build, spec)))
             self.assertEqual(runner.main(), 3)
             path, = Path(tmp).iterdir()
             s = json.loads((path/'summary.json').read_text())
             events = [json.loads(line) for line in (path/'events.jsonl').read_text().splitlines()]
-            self.assertEqual((s['planned_cases'], s['cases'], s['skipped_cases'], s['steps']), (171, 170, 1, 510))
+            self.assertEqual((s['planned_cases'], s['cases'], s['skipped_cases'], s['steps']), (180, 179, 1, 2040))
             self.assertEqual((s['reference_errors'], s['errors'], s['total_errors']), (2, 3, 5))
             self.assertEqual([e['pair'] for e in events if e['kind']=='REFERENCE_ARBITRATION'], [None, 'BC'])
-            self.assertEqual([e['case'] for e in events if e['kind']=='CASE_DONE'], list(range(2, 172)))
+            self.assertEqual([e['case'] for e in events if e['kind']=='CASE_DONE'], list(range(2, 181)))
             self.assertEqual([e['case'] for e in events if e['kind']=='MISMATCH'], [3])
             self.assertEqual([e['case'] for e in events if e['kind']=='DETAIL'], [1, 2, 3])
             third = next(e for e in events if e['kind']=='CASE_DONE' and e['case']==3)
