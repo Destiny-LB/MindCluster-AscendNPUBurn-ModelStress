@@ -10,6 +10,7 @@
 
 | 任务单 | 要验证的问题 | 执行入口 | 离线分析 |
 |---|---|---|---|
+| [E013](experiments/E013/AGENTS.md) | 950 增量筛查及四路径窗口扫描，每卡有效测量 15 分钟 | 独立导出目录内的 `experiment.py` | `report.py`，多卡拍照报告 |
 | [E012](experiments/E012/AGENTS.md) | 主乘法规模、连续时间和间隔如何影响检出 | `scale` | `scale_analysis`，受托补测用 `scale_match` |
 | [E011](experiments/E011/AGENTS.md) | 前向调度的效果能否跨五类计算路径复现 | `transfer` | `transfer_analysis` |
 | [E009](experiments/E009/AGENTS.md) | MLA 批长、校验队列和缓冲区复用 | `mla_schedule --case burst` | `analyze.py --burst` |
