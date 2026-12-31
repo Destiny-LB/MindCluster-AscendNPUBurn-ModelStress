@@ -1,5 +1,5 @@
 """Build the training plan without importing torch or accessing devices."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import itertools
 
 from .models.training import TrainingSpec, core_seeds as default_core_seeds
@@ -12,14 +12,15 @@ class ModelCase:
     seed: int
     params: dict
     core_seeds: dict
+    variant: str
 
     @property
     def model(self):
         return self.spec.name
 
     def describe(self):
-        return dict(model=self.model, scope=self.spec.scope, layers=len(self.spec.blocks),
-                    tokens=self.tokens, seed=self.seed, **self.params, **self.core_seeds)
+        return dict(model=self.model, scope=self.spec.scope, variant=self.variant,
+                    layers=len(self.spec.blocks), tokens=self.tokens, seed=self.seed, **self.params, **self.core_seeds)
 
 
 def expand(spec, lengths=None, seeds=None, *, smoke=False, core_seeds=None, **params):
@@ -48,16 +49,25 @@ def expand(spec, lengths=None, seeds=None, *, smoke=False, core_seeds=None, **pa
         if not values or any(type(v) is not int or v not in allowed for v in values):
             raise ValueError('%s must be one of %s' % (key, list(allowed)))
         choices.append(values)
+    variant = 'full' if spec.scope == 'full' else ('custom' if overrides else 'ru')
     jobs = []
     for t, s, *values in itertools.product(lengths, seeds, *choices):
         inputs = {}
         if spec.scope == 'core':
             # A null seed denotes a supplied tensor. Paths are not part of case identity.
             inputs = {**default_core_seeds(s), **overrides}
-        jobs.append(ModelCase(spec, t, s, dict(zip(schema, values)), inputs))
+        jobs.append(ModelCase(spec, t, s, dict(zip(schema, values)), inputs, variant))
     return jobs
 
 
-def schedule(groups):
-    """Alternate models, visiting each requested combination once."""
-    return [case for row in itertools.zip_longest(*groups) for case in row if case is not None]
+def variants(case, paired):
+    """Only paired, generated inputs have a Full reference for scaling."""
+    if paired and case.variant == 'ru':
+        return [case, replace(case, variant='cs'), replace(case, variant='ou')]
+    return [case]
+
+
+def schedule(groups, *, paired=False):
+    """Alternate models, keeping each Full and its Core variants adjacent."""
+    return [job for row in itertools.zip_longest(*groups) for case in row if case is not None
+            for job in variants(case, paired)]

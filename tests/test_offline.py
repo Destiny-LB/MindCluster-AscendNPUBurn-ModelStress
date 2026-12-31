@@ -190,7 +190,7 @@ class WriterTests(unittest.TestCase):
             stack.enter_context(patch.object(digests, 'fingerprint', return_value=tensor(),
                                              side_effect=RuntimeError('worker failure') if fail else None))
             stack.enter_context(patch.object(sys, 'argv', ['main.py', '--smoke', '--model',
-                                                           'dense', '--output', tmp]))
+                                                           'dense', '--scope', 'full', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
             code = runner.main()

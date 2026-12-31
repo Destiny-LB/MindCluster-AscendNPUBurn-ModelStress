@@ -55,28 +55,40 @@ def establish_reference(spec, model, report):
     return gold, pair
 
 
-def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
-    """Return a case failure status, or None when the case budget was reached."""
-    t, seed = case.tokens, case.seed
+def skip_case(report, reason):
+    for stats in report.counters():
+        stats['skipped_cases'] += 1
+    report.event('CASE_SKIPPED', reason=reason)
+    return 'UNSTABLE_REFERENCE'
+
+
+def run_case(spec, case, report, *, seconds, group=None, stop_on_error=False):
+    """Measure this case for the requested seconds, or three steps for smoke runs."""
     info = report.info
     totals = report.counters()
     report.event('INIT')
     setup_start = time.monotonic()
-    inputs = report.core_inputs if spec.scope == 'core' else {}
-    model = spec.build(t, seed, **case.params, **case.core_seeds, **inputs)
+    if group is not None and spec.scope == 'core':
+        if case.variant != 'ru' and len(group.scales) != 2:
+            return skip_case(report, 'MISSING_FULL_SCALES')
+        model = group.build(case)
+    else:
+        inputs = report.core_inputs if spec.scope == 'core' else {}
+        model = spec.build(case.tokens, case.seed, **case.params, **case.core_seeds, **inputs)
     model.run()
     gold, pair = establish_reference(spec, model, report)
-    setup_s = time.monotonic() - setup_start
     if gold is None:
-        for stats in totals:
-            stats['skipped_cases'] += 1
-        report.event('CASE_SKIPPED', reason='UNSTABLE_REFERENCE')
-        return 'UNSTABLE_REFERENCE'
+        return skip_case(report, 'UNSTABLE_REFERENCE')
     if stop_on_error and pair != 'AB':
         return 'MISMATCH'
+    if group is not None and spec.scope == 'full':
+        group.observe(gold)
+    setup_s = time.monotonic() - setup_start
     if report.digests is not None:
         report.digests.start(spec, model, gold, pair, report.context)
-    report.event('READY', reference_runs=2 if pair == 'AB' else 3, pair=pair, setup_s=setup_s,
+    report.event('READY', budget_s=seconds, reference_runs=2 if pair == 'AB' else 3, pair=pair,
+                 setup_s=setup_s,
+                 **({'core_rms': group.scales} if group is not None and spec.scope == 'full' else {}),
                  parameters=sum(w.numel() for w in model.weights),
                  reference_bytes=sum(v.numel() * v.element_size() for v in gold.values()),
                  blocks=len(spec.blocks), **({'loss': gold['loss'].item()} if 'loss' in gold else {}))
@@ -114,16 +126,18 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
         else:
             streak = 0
         del values
-        elapsed = time.monotonic() - start
+        current = time.monotonic()
+        elapsed = current - start
         for stats, prev in zip(totals, previous):
             stats['measured_s'] = prev + elapsed
-        if (steps >= 3 if smoke else elapsed >= seconds):
+        if (steps >= 3 if seconds is None else elapsed >= seconds):
             break
-        if time.monotonic() - tick >= 15:
+        if current - tick >= 15:
             report.event('PROGRESS', case_step=steps, elapsed_s=round(elapsed, 2), errors=info['errors'],
                          case_errors=case_errors, max_error_streak=max_streak,
                          checkpoint_errors=dict(checkpoint_errors))
             tick = time.monotonic()
+            start += tick - current  # Exclude progress logging from measured time.
     for stats in totals:
         stats['cases'] += 1
     report.event('CASE_DONE', case_steps=steps, case_reference_errors=int(pair != 'AB'),
@@ -132,6 +146,6 @@ def run_case(spec, case, report, *, seconds, smoke=False, stop_on_error=False):
                  error_signatures=[dict(keys=list(keys), count=n) for keys, n in signatures.most_common()],
                  elapsed_s=round(elapsed, 3),
                  ms_per_step=round(1000 * elapsed / steps, 3), errors=info['errors'],
-                 tokens_per_s=t * steps / elapsed if elapsed else None,
+                 tokens_per_s=case.tokens * steps / elapsed if elapsed else None,
                  blocks_per_s=len(spec.blocks) * steps / elapsed if elapsed else None)
     return None

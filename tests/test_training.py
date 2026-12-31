@@ -1,6 +1,7 @@
 """Test small graphs on CPU. Operator doubles exist only here, never in the NPU CLI."""
 import contextlib
 import io
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock, patch
 from sdc_lab import digests, offline, runner
 from sdc_lab.compare import differences, mismatch_details, nonfinite_keys
 from sdc_lab.models import MODELS, _attention, _mla, _moe
+from sdc_lab.models._inputs import CoreGroup
 from sdc_lab.models.training import Geometry, LanguageModel, Runtime, TrainingSpec
 
 try:
@@ -78,17 +80,21 @@ class PlanTests(unittest.TestCase):
 
     def test_defaults(self):
         args = runner.parse([])
-        self.assertEqual((args.model, args.case_duration, args.duration), ('dense', 60, None))
-        self.assertEqual([(j.tokens, j.seed) for j in args.plan], [(2048, 35017), (2048, 35041)])
-        full = runner.parse(['--model', 'all'])
-        self.assertEqual([j.model for j in full.plan], list(MODELS) * 2)
-        self.assertEqual([j.seed for j in full.plan], [35017] * 3 + [35041] * 3)
-        smoke = runner.parse(['--model', 'all', '--smoke'])
-        self.assertEqual([j.model for j in smoke.plan], list(MODELS))
+        self.assertEqual((args.model, args.scope, args.case_duration), ('multi', ['full', 'core'], 60))
+        self.assertEqual(len(args.plan), 24)
+        self.assertEqual([j.variant for j in args.plan], ['full', 'ru', 'cs', 'ou'] * 6)
+        self.assertEqual([j.model for j in args.plan[::4]], list(MODELS) * 2)
+        self.assertEqual([j.seed for j in args.plan], [35017] * 12 + [35041] * 12)
+        self.assertEqual({j.tokens for j in args.plan}, {2048})
+        smoke = runner.parse(['--smoke'])
+        self.assertIsNone(smoke.case_duration)
+        self.assertEqual(len(smoke.plan), 12)
         self.assertEqual({(j.tokens, j.seed) for j in smoke.plan}, {(512, 35003)})
+        self.assertEqual([j.variant for j in runner.parse(['--scope', 'core']).plan], ['ru'] * 6)
+        self.assertEqual([j.variant for j in runner.parse(['--scope', 'full']).plan], ['full'] * 6)
 
     def test_custom_moe_plan(self):
-        args = runner.parse(['--model', 'hybrid_moe', 'mla_moe', '--experts', '32', '64',
+        args = runner.parse(['--model', 'hybrid_moe', 'mla_moe', '--scope', 'full', '--experts', '32', '64',
                              '--topk', '2', '8', '--expert-width', '1024', '--seed', '0'])
         self.assertEqual([j.model for j in args.plan], ['hybrid_moe', 'mla_moe'] * 4)
         self.assertEqual([(j.params['experts'], j.params['topk']) for j in args.plan[::2]],
@@ -105,6 +111,7 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(len(core.spec.blocks), 4)
             self.assertEqual(full.spec.scope, 'full')
             self.assertEqual(core.spec.scope, 'core')
+            self.assertEqual(core.variant, 'custom')
             self.assertEqual(len(set(core.spec.KEYS)), len(core.spec.KEYS))
         self.assertEqual(args.training['hybrid_moe']['core']['attention'], ['linear', 'sparse'] * 2)
         self.assertEqual([len(m.configured('core').KEYS) for m in MODELS.values()], [27, 44, 81])
@@ -112,13 +119,15 @@ class PlanTests(unittest.TestCase):
     def test_invalid_arguments(self):
         for flags in ('--scope core core', '--scope block', '--layers 0', '--model all --layers 3',
                       '--scope core --x-seed -1', '--scope core --dy-seed 9223372036854775808',
-                      '--scope core --x-file x.npy --x-seed 0', '--dy-seed 5', '--x-file x.npy',
+                      '--scope core --x-file x.npy --x-seed 0', '--scope full --dy-seed 5',
+                      '--scope full --x-file x.npy', '--scope core full', '--smoke --case-duration 20',
+                      '--check-env --case-duration 20',
                       '--scope core --dy-file dy.npy --seq-length 512 1024',
                       '--model all dense', '--model dense dense', '--model unknown',
                       '--model hybrid_moe --ffn-width 6144', '--model dense --topk 4',
                       '--model hybrid_moe --seq-length 127', '--model mla_moe --experts 8',
                       '--model all --expert-width 512', '--model mla_moe --topk 0',
-                      '--model dense --ffn-width 0', '--case-duration 0', '--duration -1',
+                      '--model dense --ffn-width 0', '--duration 60', '--case-duration 0', '--case-duration -1',
                       '--seed -1', '--seed 9223372036854775808', '--device -1'):
             with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 runner.parse(flags.split())
@@ -127,15 +136,17 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'NPU setup'):
             TrainingSpec('dense', TINY).build(20, 42, ffn_width=64)
 
-    def test_short_budget_is_not_full_coverage(self):
-        args = runner.parse(['--model', 'all', '--duration', '1', '--no-digest'])
-        report = MagicMock(args=args, info=dict(measured_s=0, cases=0, skipped_cases=0, total_errors=0),
-                           digests=None)
-        def measure(*args, **kwargs):
-            report.info.update(measured_s=1, cases=1)
+    def test_missing_case_is_not_full_coverage(self):
+        args = runner.parse(['--case-duration', '1', '--no-digest'])
+        report = MagicMock(args=args, info=dict(cases=0, skipped_cases=0, total_errors=0), digests=None)
+
+        def measure(spec, job, output, **kwargs):
+            if output.context['case'] != 2:
+                output.info['cases'] += 1
+
         with patch.object(runner, 'run_case', side_effect=measure):
             self.assertEqual(runner.run_plan(report), 'PARTIAL')
-        report.event.assert_called_once_with('PARTIAL_PLAN', remaining=5)
+        report.event.assert_called_once_with('PARTIAL_PLAN', remaining=1)
 
 
 @unittest.skipIf(torch is None, 'Requires CPU torch')
@@ -163,6 +174,90 @@ class TrainingTests(unittest.TestCase):
                         self.assertEqual(differences(core, gold, got), [])
                         self.assertTrue(all(not t.requires_grad for t in got.values()))
                     self.assertTrue(all(w.grad is None for w in (*b.weights, b.x)))
+
+    def test_core_variants_share_weights_and_match_full_scales(self):
+        state = torch.random.get_rng_state()
+        for name in MODELS:
+            with self.subTest(model=name):
+                _, model = tiny(name)
+                group = CoreGroup()
+                group.observe(model.run())
+                _, *jobs = runner.parse(['--model', name, '--smoke']).plan
+                spec = TrainingSpec(name, TINY, 'core')
+                spec.runtime = model.runtime
+                cases = [replace(j, spec=spec, tokens=20, params=model.params) for j in jobs]
+                ru, cs, ou = [group.build(j) for j in cases]
+                self.assertIs(ru.dy, ou.dy)
+                self.assertIsNot(ru.x, ou.x)
+                self.assertIsNot(ru.dy, cs.dy)
+                self.assertFalse(torch.equal(cs.x, ou.x))
+                self.assertTrue(torch.equal(cs.x, group.build(cases[1]).x))
+                for tensor, key in [(cs.x, 'x'), (cs.dy, 'dy'), (ou.x, 'x')]:
+                    actual = tensor.float().square().mean().sqrt().item()
+                    self.assertAlmostEqual(actual / group.scales[key], 1., delta=.005)
+                for view in (ru, cs, ou):
+                    self.assertIs(view.weights, ru.weights)
+                    self.assertEqual(differences(spec, view.run(), view.run()), [])
+                    self.assertTrue(all(w.grad is None for w in (*view.weights, view.x)))
+        self.assertTrue(torch.equal(state, torch.random.get_rng_state()))
+
+    def test_default_formal_plan_with_simulated_clock(self):
+        # Virtual time includes warmup and reference passes. Use real CPU graphs at tiny scale.
+        clock = [0.]
+        original = LanguageModel.run
+
+        def run(current):
+            clock[0] += 10.
+            return original(current)
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            for name, spec in MODELS.items():
+                _, model = tiny(name)
+                params = {k: (v, (v,)) for k, v in model.params.items()}
+                stack.enter_context(patch.multiple(spec, runtime=model.runtime, shape=TINY, PARAMETERS=params,
+                                                  LENGTHS=(20,), DEFAULT_LENGTH=20,
+                                                  setup=lambda _: dict(missing_ops=[])))
+            stack.enter_context(patch('time.monotonic', side_effect=lambda: clock[0]))
+            stack.enter_context(patch.object(LanguageModel, 'run', run))
+            stack.enter_context(patch.object(sys, 'argv', ['main.py', '--no-digest', '--output', tmp]))
+            self.assertEqual(runner.main(), 0)
+            path, = Path(tmp).iterdir()
+            s = offline.read(path / 'summary.json')
+            self.assertEqual((s['cases'], s['planned_cases'], s['measured_s']), (24, 24, 1440.))
+            self.assertEqual(s['wall_s'], 24 * (30. + 60.))
+            events = [json.loads(r) for r in (path / 'events.jsonl').read_text().splitlines()]
+            self.assertEqual([e['elapsed_s'] for e in events if e['kind'] == 'CASE_DONE'], [60.] * 24)
+            self.assertEqual([v['cases'] for v in s['by_variant'].values()], [6] * 4)
+
+    def test_failed_full_cannot_reuse_previous_seed_scales(self):
+        _, model = tiny('dense')
+        original = LanguageModel.run
+
+        def run(current):
+            result = original(current)
+            if current.spec.scope == 'full' and torch.equal(current.token_ids, second_ids):
+                result['loss'].fill_(float('nan'))
+            return result
+
+        second_ids = tiny('dense', seed=23)[1].token_ids
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stack.enter_context(patch.multiple(MODELS['dense'], runtime=model.runtime, shape=TINY,
+                                              PARAMETERS={'ffn_width': (64, (64,))},
+                                              LENGTHS=(20,), SMOKE_LENGTH=20,
+                                              setup=lambda _: dict(missing_ops=[])))
+            stack.enter_context(patch.object(LanguageModel, 'run', run))
+            stack.enter_context(patch.object(sys, 'argv', ['main.py', '--model', 'dense', '--seed', '17', '23',
+                                                           '--smoke', '--no-digest', '--output', tmp]))
+            self.assertEqual(runner.main(), 3)
+            path, = Path(tmp).iterdir()
+            summary = offline.read(path / 'summary.json')
+            self.assertEqual((summary['cases'], summary['skipped_cases']), (5, 3))
+            events = [json.loads(r) for r in (path / 'events.jsonl').read_text().splitlines()]
+            self.assertEqual([(r['seed'], r['variant'], r['reason']) for r in events if r['kind']=='CASE_SKIPPED'],
+                             [(23, 'full', 'UNSTABLE_REFERENCE'), (23, 'cs', 'MISSING_FULL_SCALES'),
+                              (23, 'ou', 'MISSING_FULL_SCALES')])
 
     def test_core_independent_inputs_impact_only_expected_paths(self):
         for name in MODELS:
@@ -218,7 +313,7 @@ class TrainingTests(unittest.TestCase):
                                               LENGTHS=(20,), SMOKE_LENGTH=20,
                                               setup=lambda _: dict(missing_ops=[])))
             stack.enter_context(patch.object(LanguageModel, 'run', run))
-            stack.enter_context(patch.object(sys, 'argv', ['main.py', '--scope', 'full', 'core',
+            stack.enter_context(patch.object(sys, 'argv', ['main.py', '--model', 'dense',
                                                            '--smoke', '--no-digest', '--output', tmp]))
             self.assertEqual(runner.main(), 2)
             path, = Path(tmp).iterdir()
@@ -226,6 +321,7 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(summary['status'], 'MISMATCH')
             self.assertEqual(summary['by_scope']['full']['errors'], 0)
             self.assertEqual(summary['by_scope']['core']['errors'], 1)
+            self.assertEqual(summary['by_variant']['ru']['errors'], 1)
             self.assertEqual(summary['by_model']['dense']['errors'], 1)
             events = [json.loads(r) for r in (path / 'events.jsonl').read_text().splitlines()]
             hit, = [r for r in events if r['kind'] == 'MISMATCH']
@@ -298,10 +394,12 @@ class TrainingTests(unittest.TestCase):
                 stack.enter_context(patch.multiple(spec, runtime=model.runtime, shape=TINY, PARAMETERS=params,
                                                   LENGTHS=(20,), SMOKE_LENGTH=20, setup=lambda _: env))
             paths = []
-            for label in ('a', 'b', 'different', 'full'):
+            for label in ('a', 'b', 'different', 'full', 'default1', 'default2'):
                 out = Path(tmp) / label
                 argv = ['main.py', '--model', 'all', '--smoke', '--output', str(out)]
-                if label != 'full':
+                if label == 'full':
+                    argv += ['--scope', 'full']
+                elif not label.startswith('default'):
                     x = Path(tmp) / (label + '-x.npy')
                     dy = Path(tmp) / (label + '-dy.npy')
                     numpy.save(x, numpy.arange(20 * 32, dtype='float32').reshape(20, 32) / 1000)
@@ -312,6 +410,11 @@ class TrainingTests(unittest.TestCase):
                 path, = out.iterdir()
                 paths.append(path)
                 summary = offline.read(path / 'summary.json')
+                if label.startswith('default'):
+                    self.assertEqual((summary['steps'], summary['digests']['cases']), (36, 12))
+                    self.assertEqual({k: v['cases'] for k, v in summary['by_variant'].items()},
+                                     {'full': 3, 'ru': 3, 'cs': 3, 'ou': 3})
+                    continue
                 if label == 'full':
                     self.assertEqual((summary['steps'], summary['digests']['cases']), (9, 3))
                     continue
@@ -326,7 +429,14 @@ class TrainingTests(unittest.TestCase):
                 self.assertEqual([r['blocks'] for r in ready], [1, 1, 1, 1, 2, 2])
                 self.assertTrue(all(('loss' in r) == (r['scope'] == 'full') for r in ready))
                 self.assertEqual(len([r for r in rows if r.get('blocks_per_s', 0) > 0]), 6)
-            ref, target, different, full = paths
+            ref, target, different, full, first, second = paths
+            comparison = offline.evaluate(first, [second])['targets'][0]
+            self.assertEqual(comparison['counts'], {'PASS': 12})
+            plan = offline.read(second / 'plan.json')
+            plan[2]['variant'] = 'ru'
+            (second / 'plan.json').write_text(json.dumps(plan))
+            with self.assertRaisesRegex(ValueError, 'Incomplete paired plan'):
+                offline.Snapshot(second)
             self.assertEqual(offline.evaluate(ref, [target])['status'], 'PASS')
             self.assertEqual(offline.evaluate(ref, [full])['status'], 'INCOMPATIBLE')
             comparison = offline.evaluate(ref, [different])['targets'][0]

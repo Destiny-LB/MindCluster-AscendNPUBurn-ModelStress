@@ -1,6 +1,5 @@
 """Single-device, sequential execution of validated multi-model schedules."""
 import argparse
-import itertools
 import json
 import sys
 import time
@@ -10,7 +9,10 @@ from .cases import expand, schedule
 from .digests import DigestWriter
 from .execution import prepare, run_case
 from .models import MODELS, SCOPES
+from .models._inputs import CoreGroup
 from .report import Report, now
+
+DEFAULT_CASE_DURATION = 60
 
 
 def parse(argv=None):
@@ -18,11 +20,11 @@ def parse(argv=None):
         description='Offline training SDC screening on one NPU (fixed weights, full backward)',
         allow_abbrev=False,
         epilog='Offline comparison: main.py --compare --reference DIR --target DIR [DIR ...]')
-    p.add_argument('--model', dest='models', nargs='+', choices=[*MODELS, 'all'], default=['dense'],
-                   help='Default dense. Use all for all three training models.')
+    p.add_argument('--model', dest='models', nargs='+', choices=[*MODELS, 'all'], default=['all'],
+                   help='Run all three training models by default.')
     p.add_argument('--list-models', action='store_true', help='List training models and exit')
-    p.add_argument('--scope', nargs='+', choices=SCOPES, default=['full'],
-                   help='Full next-token training (default), Transformer core, or both in order')
+    p.add_argument('--scope', nargs='+', choices=SCOPES, default=list(SCOPES),
+                   help='Run full core by default (Full plus RU, CS and OU). Select full or core to isolate a scope.')
     p.add_argument('--layers', type=int, help='Total layer count (Hybrid repeats linear/sparse pairs)')
     for key in ('x', 'dy'):
         source = p.add_mutually_exclusive_group()
@@ -31,11 +33,11 @@ def parse(argv=None):
     modes = p.add_mutually_exclusive_group()
     modes.add_argument('--check-env', action='store_true')
     modes.add_argument('--smoke', action='store_true', help='3 measured steps per selected case')
+    modes.add_argument('--case-duration', type=int, metavar='SECONDS',
+                       help=f'Measured seconds per case, excluding setup (default {DEFAULT_CASE_DURATION})')
     p.add_argument('--list-cases', action='store_true', help='Print one schedule as JSON without a device')
     p.add_argument('--device', type=int, default=0, help='Container logical index')
     p.add_argument('--label', default='', help='Optional host/card label for reporting')
-    p.add_argument('--duration', type=int, help='Total measured seconds, otherwise one pass')
-    p.add_argument('--case-duration', type=int, default=60, help='Seconds per case (default 60)')
     p.add_argument('--seq-length', type=int, nargs='+')
     p.add_argument('--seed', type=int, nargs='+')
     p.add_argument('--ffn-width', type=int, nargs='+', help='Dense FFN widths')
@@ -57,6 +59,8 @@ def parse(argv=None):
         p.error('Duplicate model')
     if len(set(args.scope)) != len(args.scope):
         p.error('Duplicate scope')
+    if args.scope == ['core', 'full']:
+        p.error('Use --scope full core to establish Full scales first')
     core_seeds = {}
     for key in ('x', 'dy'):
         seed = getattr(args, key + '_seed')
@@ -69,8 +73,10 @@ def parse(argv=None):
     args.model = args.models[0] if len(args.models) == 1 else 'multi'
     if args.device < 0:
         p.error('Device index must be nonnegative')
-    if args.case_duration < 1 or (args.duration is not None and args.duration < 1):
-        p.error('Durations must be positive')
+    if args.case_duration is not None and args.case_duration < 1:
+        p.error('Case duration must be positive')
+    if not (args.smoke or args.check_env) and args.case_duration is None:
+        args.case_duration = DEFAULT_CASE_DURATION
 
     params = {k: getattr(args, k) for k in ('ffn_width', 'experts', 'topk', 'expert_width')
               if getattr(args, k) is not None}
@@ -86,7 +92,7 @@ def parse(argv=None):
                                      core_seeds=core_seeds if scope == 'core' else None, **params))
         except ValueError as exc:
             p.error('%s: %s' % (name, exc))
-    args.plan = schedule(groups)
+    args.plan = schedule(groups, paired=len(args.scope) == 2)
     if args.list_cases:
         print(json.dumps([job.describe() for job in args.plan], indent=2))
         p.exit()
@@ -133,40 +139,30 @@ def execute(report):
 
 def run_plan(report):
     args, info = report.args, report.info
-    once = args.smoke or args.duration is None
-    jobs = args.plan if once else itertools.cycle(args.plan)
-    skipped_in_cycle = 0
-    for i, job in enumerate(jobs):
-        if i % len(args.plan) == 0:
-            skipped_in_cycle = 0
-        seconds = args.case_duration
-        if not once:
-            left = args.duration - info['measured_s']
-            if left <= 0:
-                break
-            seconds = min(seconds, left)
-        report.context = dict(job.describe(), cycle=i // len(args.plan) + 1, case=i + 1)
-        status = run_case(job.spec, job, report, seconds=seconds,
-                          smoke=args.smoke, stop_on_error=args.stop_on_error)
+    paired = any(job.variant == 'cs' for job in args.plan)
+    group = None
+    for i, job in enumerate(args.plan):
+        report.context = dict(job.describe(), cycle=1, case=i + 1)
+        if paired and job.variant == 'full':
+            group = CoreGroup()
+        status = run_case(job.spec, job, report, seconds=args.case_duration, group=group,
+                          stop_on_error=args.stop_on_error)
         if report.digests is not None:
             report.digests.finish()
         if status == 'UNSTABLE_REFERENCE' and not args.stop_on_error:
-            skipped_in_cycle += 1
-            # Skips do not consume the measured-time budget. Never spin on a bad plan.
-            if not once and skipped_in_cycle == len(args.plan):
-                report.event('NO_MEASURABLE_CASES')
-                break
             continue
         if status:
             return status
+    remaining = len(args.plan) - info['cases'] - info['skipped_cases']
+    if remaining:
+        report.event('PARTIAL_PLAN', remaining=remaining)
     if info['skipped_cases']:
+        if info['skipped_cases'] == len(args.plan):
+            report.event('NO_MEASURABLE_CASES')
         return 'UNSTABLE_REFERENCE'
     if info['total_errors']:
         return 'MISMATCH'
-    if info['cases'] < len(args.plan):
-        report.event('PARTIAL_PLAN', remaining=len(args.plan) - info['cases'])
-        return 'PARTIAL'
-    return 'PASS'
+    return 'PARTIAL' if remaining else 'PASS'
 
 
 def main():
@@ -175,7 +171,6 @@ def main():
         return compare_main(sys.argv[1:])
     args = parse()
     report = Report(args)
-    started = time.monotonic()
     try:
         status = execute(report)
     except KeyboardInterrupt:
@@ -185,7 +180,7 @@ def main():
         trace = traceback.format_exc()
         (report.dir / 'error.log').write_text(trace, encoding='utf-8')
         print(trace, file=sys.stderr)
-    report.info.update(status=status, end=now(), wall_s=time.monotonic() - started)
+    report.info.update(status=status, end=now(), wall_s=time.monotonic() - report.started)
     report.event('END', status=status, errors=report.info['errors'],
                  reference_errors=report.info['reference_errors'], skipped_cases=report.info['skipped_cases'],
                  total_errors=report.info['total_errors'])

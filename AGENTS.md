@@ -38,28 +38,26 @@ python3 main.py --compare --reference "${REF:?}" --target "${targets[@]}" --outp
 
 ## 运行综合压测
 
-确认容器逻辑编号 D 和物理卡标记 P，按委托选择模型。同一张卡上顺序执行各组，记录命令、报告路径、退出码和最终状态。默认 `dense`、`--scope full`。下例展示三个模型的完整训练冒烟。
+确认容器逻辑编号 D 和物理卡标记 P，按委托选择模型。同一张卡上顺序执行各组，记录命令、报告路径、退出码和最终状态。默认执行全部模型的 Full 和三种 Core 输入。下例预览默认冒烟计划并检查环境。
 
 ```bash
-probe=("${PY:-python3}" -u main.py --model all --device "${D:?}" --label "physical-${P:?}" --output "${RESULTS:-./results}")
+probe=("${PY:-python3}" -u main.py --device "${D:?}" --label "physical-${P:?}" --output "${RESULTS:-./results}")
 "${probe[@]}" --smoke --list-cases
 "${probe[@]}" --check-env
 ```
 
-用户要求核心层时在 probe 中加 `--scope core`，要求两种范围时加 `--scope full core`。两种范围按模型配对执行。可用 `--layers` 指定总层数，Hybrid 必须为正偶数。核心层的激活和上游梯度可以用 `--x-seed`、`--dy-seed` 单独控制，或分别用 `--x-file`、`--dy-file` 提供浮点 .npy 数组。文件须对容器可读，冒烟和正式均显式传入与文件行数相同的 `--seq-length`，列数为 2048。计划预览不读取文件。
+用户只要求完整模型时在 probe 中加 `--scope full`，只要求核心层时加 `--scope core`（默认仅 RU）。默认每个模型和参数组合按 Full、RU、CS、OU 的顺序执行。可用 `--layers` 指定总层数，Hybrid 必须为正偶数。核心层的激活和上游梯度可以用 `--x-seed`、`--dy-seed` 单独控制，或分别用 `--x-file`、`--dy-file` 提供浮点 .npy 数组。指定任一输入时，三种 Core 输入替换为一组 custom。文件须对容器可读，冒烟和正式均显式传入与文件行数相同的 `--seq-length`，列数为 2048。计划预览不读取文件。
 
-仅在已委托冒烟且环境检查通过后执行 `"${probe[@]}" --smoke`。三个模型单范围默认 3 组 9 步，双范围 6 组 18 步。默认层数下检查点数 full 依次为 36、53、90，core 为 27、44、81。冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，并核对 by_model、by_scope。查看按模型名和范围索引的 `args.training` 与 `checkpoints`，核对 `READY` 的参数量、参考字节数及 `CASE_DONE` 的吞吐。仅 full 产生参考损失。不得把 CPU 小图或环境检查通过当作实机通过。
+仅在已委托冒烟且环境检查通过后执行 `"${probe[@]}" --smoke`。默认三模型冒烟 12 组 36 步，单范围为 3 组 9 步。默认层数下检查点数 full 依次为 36、53、90，core 为 27、44、81。冒烟通过应满足 PASS、total_errors=0、skipped_cases=0、cases=planned_cases、steps=3×cases，并核对 by_model、by_scope 和 by_variant。查看按模型名和范围索引的 `args.training` 与 `checkpoints`，核对 `READY` 的参数量、参考字节数及 `CASE_DONE` 的吞吐。仅 full 产生参考损失。不得把 CPU 小图或环境检查通过当作实机通过。
 
-用户委托正式压测时先核对 `"${probe[@]}" --list-cases`，按要求配置时长，冒烟通过后再运行正式计划。三模型单范围默认 6 组，双范围 12 组，每组 60 秒，有效时长分别约 6 分钟和 12 分钟。总预算不足时 `PARTIAL`（3）表示尚未测齐全部计划，需列出未执行的组。保留原始报告，沿用下方异常处理和交付规则。
+用户委托正式压测时先核对 `"${probe[@]}" --list-cases`，冒烟通过后运行 `"${probe[@]}"`。默认每个用例有效测量 60 秒。用户另行指定单用例时长时，在正式命令追加 `--case-duration` 和正整数秒数。冒烟和环境检查不传时长。用户指定模型时追加 `--model` 和所选模型名，其他参数见 README。
 
-用户指定多模型或参数组合时，在 probe 中按需替换 `--model all` 或追加参数，支持的取值见 README。用 `--case-duration` 设置每组有效时长，用 `--duration` 设置全计划共享的总预算。预算可能截断末组或重复执行计划。按一遍完整计划执行时省略 `--duration`。
-
-有效测量时间不含初始化、参考建立和首次测量异常的取证时间。日志时间用 UTC。每组只在首次测量异常时详细取证，之后继续逐步全量比较并累计统计，不追加复算。用户要求首错即停时加 `--stop-on-error`。若超时、被中断或仍显示 RUNNING，按未完成处理。
+默认正式计划三种模型、两个种子，每个组合各四组，共 24 组，按计划执行一遍，有效压测约 24 分钟。每组独立计时，初始化、预热、参考建立、首错取证、进度日志写入与组末摘要等待另计。记录实际耗时 wall_s 和有效时间 measured_s。按 CASE_DONE 的 elapsed_s 核对各组时长，末步会完整校验。若出现 PARTIAL_PLAN，列出未测组，同时检查已完成组的异常。日志时间用 UTC。每组只在首次测量异常时详细取证，之后继续逐步全量比较并累计统计，不追加复算。用户要求首错即停时加 `--stop-on-error`。若超时、被中断或仍显示 RUNNING，按未完成处理。
 
 ## 异常处理
 
 - 预热后比较 A 和 B 的全部检查点。出现差异或非有限值时只追加一次 C。保留 REFERENCE_MISMATCH、NONFINITE_REFERENCE、DETAIL 和 REFERENCE_ARBITRATION。报告仲裁选择的完整参考对（AC、BC 或无），不能把 A 当成已知正确值。
-- 两份有限结果完全一致即可继续测量。仲裁恢复仍计一次参考异常。没有有效参考时程序记录 CASE_SKIPPED 并默认继续下一组，允许同一冒烟计划执行完。不要从外部重试至通过。指定测量时长时若整轮均无法测量，程序记录 NO_MEASURABLE_CASES 并结束。
+- 两份有限结果完全一致即可继续测量。仲裁恢复仍计一次参考异常。没有有效参考时程序记录 CASE_SKIPPED 并默认继续下一组，允许同一冒烟计划执行完。不要从外部重试至通过。缺少有效 Full 尺度时，CS、OU 记录 MISSING_FULL_SCALES 并跳过，RU 仍可测量。若整轮均无法测量，程序记录 NO_MEASURABLE_CASES 并结束。
 - `MISMATCH`（2）可能来自参考异常经仲裁恢复，也可能来自测量差异。后者须保留每组首次 MISMATCH、对应 DETAIL 及 CASE_DONE。当前代码不生成 RECHECK。`UNSTABLE_REFERENCE`（3）表示未能建立有效参考。两种退出码都要取回结果，不要因 shell 遇到非零退出码而遗漏报告。冒烟出现异常时不自动升级到长测。
 - 单遍计划按 cases + skipped_cases 对照 planned_cases。分别列出已测、参考不稳定跳过和未完成的用例。检查 skipped_cases，即使最终状态是其他提前终止原因也要报告已跳过的用例。
 - `RUNTIME_ERROR` 或无报告时检查 stderr、error.log、CANN 加载情况、设备可见性和实际报错的算子。若仅为 shell 未加载原环境，修正后重试并保留两次记录。不要静默跳过算子、降低精度或修改模型来获得 PASS。

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sys
 
-from .cases import expand
+from .cases import expand, variants
 from .models import MODELS, SCOPES
 
 
@@ -33,12 +33,12 @@ def read(path):
     return load_json(path.read_text(encoding='utf-8-sig'))
 
 
-def identity(job, spec):
+def identity(job, spec, paired, overrides):
     require(type(job['layers']) is int and job['layers'] == len(spec.blocks), 'Invalid layer count')
-    seeds = {k: job[k] for k in ('x_seed', 'dy_seed')} if spec.scope == 'core' else {}
+    seeds = overrides if spec.scope == 'core' else {}
     params = {k: [job[k]] for k in spec.PARAMETERS}
     case, = expand(spec, [job['tokens']], [job['seed']], core_seeds=seeds, **params)
-    require(case.describe() == job, 'Invalid plan fields')
+    require(any(v.describe() == job for v in variants(case, paired)), 'Invalid plan fields')
     return tuple(sorted(job.items()))
 
 
@@ -83,7 +83,20 @@ class Snapshot:
                         'Training configuration does not match model definitions')
                 specs[name, scope] = spec
         require(set(specs) == {(j['model'], j['scope']) for j in plan}, 'Model or scope differs from plan')
-        identities = [identity(job, specs[job['model'], job['scope']]) for job in plan]
+        paired = set(args['scope']) == set(SCOPES)
+        overrides = {k + '_seed': args.get(k + '_seed') for k in ('x', 'dy')
+                     if args.get(k + '_seed') is not None or args.get(k + '_file') is not None}
+        identities = [identity(job, specs[job['model'], job['scope']], paired, overrides) for job in plan]
+        if paired:
+            # Check multiplicity per model and seed, independent of execution order.
+            def configurations(variant):
+                return Counter(tuple((k, v) for k, v in fields
+                                     if k not in ('variant', 'scope', 'x_seed', 'dy_seed'))
+                               for job, fields in zip(plan, identities) if job['variant'] == variant)
+
+            full = configurations('full')
+            for variant in (('custom',) if overrides else ('ru', 'cs', 'ou')):
+                require(configurations(variant) == full, 'Incomplete paired plan: ' + variant)
         self.plan = Counter(identities)
         n = summary['cases']
         require(type(n) is int and n >= len(plan) and n == meta['cases'] and summary['steps'] >= n,

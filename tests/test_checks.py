@@ -70,7 +70,7 @@ class TensorTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(sys, 'argv', [
-                'main.py', '--model', 'all', '--seed', '17', '23', '--smoke', '--no-digest', '--output', tmp]))
+                'main.py', '--model', 'all', '--scope', 'full', '--seed', '17', '23', '--smoke', '--no-digest', '--output', tmp]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             for spec in MODELS.values():
                 stack.enter_context(patch.object(spec, 'setup', return_value={'missing_ops': []}))

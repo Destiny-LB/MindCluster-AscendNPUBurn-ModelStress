@@ -1,6 +1,7 @@
 """Write progress incrementally and keep one summary for each invocation."""
 import datetime
 import json
+import time
 import uuid
 from pathlib import Path
 
@@ -16,6 +17,7 @@ def counters():
 
 class Report:
     def __init__(self, args):
+        self.started = time.monotonic()
         self.args = args
         self.dir = Path(args.output).resolve() / ('%s_npu%d_' % (args.model, args.device) +
                    datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S_%fZ'))
@@ -34,12 +36,14 @@ class Report:
         self.info['by_model'] = {
             name: counters() for name in args.models}
         self.info['by_scope'] = {scope: counters() for scope in args.scope}
+        self.info['by_variant'] = {job.variant: counters() for job in args.plan}
         self.context = {}
         self.save()
 
     def counters(self):
         return (self.info, self.info['by_model'][self.context['model']],
-                self.info['by_scope'][self.context['scope']])
+                self.info['by_scope'][self.context['scope']],
+                self.info['by_variant'][self.context['variant']])
 
     def count_error(self, *, reference=False):
         for stats in self.counters():

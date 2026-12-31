@@ -65,7 +65,8 @@ class RunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             stack.enter_context(patch.dict(runner.MODELS, example=Example))
             stack.enter_context(patch.object(sys, 'argv', [
-                'main.py', '--no-digest', '--output', tmp, '--model', 'example', *(['--smoke'] if smoke else []), *extra]))
+                'main.py', '--no-digest', '--output', tmp, '--model', 'example', '--scope', 'full',
+                *(['--smoke'] if smoke else []), *extra]))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             invalid = stack.enter_context(patch.object(execution, 'nonfinite_keys'))
             invalid.side_effect = lambda *_: ['loss'] if invalid.call_count in nonfinite else []
@@ -85,22 +86,43 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual([(e['tokens'], e['seed']) for e in events if e['kind'] == 'CASE_DONE'],
                          [(16, 3), (16, 5), (32, 3), (32, 5)])
 
-    def test_shared_budget_and_repeated_plan(self):
-        for extra, expected, status in [([], [10]*6, 'PASS'), (['--duration', '23'], [10, 10, 3], 'PARTIAL'),
-                                        (['--duration', '61'], [10]*6 + [1], 'PASS')]:
-            args = runner.parse(['--model', 'all', '--case-duration', '10', '--no-digest', *extra])
-            report = MagicMock(args=args, info=dict(measured_s=0, cases=0, skipped_cases=0, total_errors=0),
-                               digests=None)
-            calls = []
+    def test_each_case_gets_requested_seconds_after_setup(self):
+        clock = [0.]
 
-            def measure(spec, job, output, **kwargs):
-                calls.append(kwargs['seconds'])
-                output.info['measured_s'] += kwargs['seconds']
-                output.info['cases'] += 1
+        def build(tokens, seed):
+            clock[0] += seed  # Different setup costs must not affect measurement.
+            return Example.Model(tokens + seed)
 
-            with patch.object(runner, 'run_case', side_effect=measure):
-                self.assertEqual(runner.run_plan(report), status)
-            self.assertEqual(calls, expected)
+        def run(model):
+            clock[0] += 1.
+            return {'loss': model.loss}
+
+        with patch('time.monotonic', side_effect=lambda: clock[0]), \
+                patch.object(Example, 'build', build), patch.object(Example.Model, 'run', run):
+            code, s, events = self.simulate(extra=['--case-duration', '2', '--seed', '3', '5'], smoke=False)
+        self.assertEqual((code, s['cases'], s['measured_s'], s['wall_s']), (0, 2, 4., 18.))
+        self.assertEqual(s['args']['case_duration'], 2)
+        self.assertEqual([e['budget_s'] for e in events if e['kind'] == 'READY'], [2, 2])
+        self.assertEqual([e['elapsed_s'] for e in events if e['kind'] == 'CASE_DONE'], [2., 2.])
+
+    def test_mismatch_evidence_does_not_shorten_measurement(self):
+        clock = [0.]
+        original = runner.Report.event
+
+        def event(report, kind, **fields):
+            if kind == 'DETAIL':
+                clock[0] += 10.
+            return original(report, kind, **fields)
+
+        def run(model):
+            clock[0] += .75
+            return {'loss': model.loss}
+
+        with patch('time.monotonic', side_effect=lambda: clock[0]), \
+                patch.object(runner.Report, 'event', event), patch.object(Example.Model, 'run', run):
+            code, s, events = self.simulate(hits=[2], extra=['--case-duration', '2'], smoke=False)
+        self.assertEqual((code, s['steps'], s['measured_s'], s['wall_s']), (2, 3, 2.25, 14.5))
+        self.assertEqual(events[-2]['case_errors'], 1)
 
     def test_each_model_binds_requested_device(self):
         for name, spec in runner.MODELS.items():
@@ -160,7 +182,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_unmeasurable_timed_plan_ends_after_one_cycle(self):
         code, s, events = self.simulate(hits=range(1, 7), smoke=False,
-                                        extra=['--duration', '1', '--seq-length', '16', '32', '--seed', '7'])
+                                        extra=['--case-duration', '1', '--seq-length', '16', '32', '--seed', '7'])
         self.assertEqual((code, s['steps'], s['skipped_cases'], s['measured_s']), (3, 0, 2, 0))
         self.assertEqual(events[-2]['kind'], 'NO_MEASURABLE_CASES')
 
@@ -202,11 +224,11 @@ class RunnerTests(unittest.TestCase):
     def test_high_error_rate_does_not_multiply_work_or_log_volume(self):
         # Simulate 10,000 steps at 1 ms per run, every fifth step clean.
         with patch.object(Example.Model, 'run', return_value=Example.Model(1).run()) as run, \
-                patch.object(execution, 'time') as clock:
-            clock.monotonic.side_effect = lambda: max(0, run.call_count - 3) / 1000
+                patch('time.monotonic') as clock:
+            clock.side_effect = lambda: max(0, run.call_count - 3) / 1000
             hits = {i+1 for i in range(1, 10001) if i % 5}
             code, s, events = self.simulate(
-                hits=hits, extra=['--duration', '10', '--seq-length', '16', '--seed', '7'], smoke=False)
+                hits=hits, extra=['--case-duration', '10', '--seq-length', '16', '--seed', '7'], smoke=False)
         self.assertEqual((code, run.call_count, s['steps'], s['errors']), (2, 10003, 10000, 8000))
         self.assertEqual([e['kind'] for e in events],
                          ['ENV', 'INIT', 'READY', 'MISMATCH', 'DETAIL', 'CASE_DONE', 'END'])
