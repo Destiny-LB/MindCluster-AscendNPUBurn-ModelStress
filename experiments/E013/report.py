@@ -1,16 +1,14 @@
-"""Offline E013 photo report. Use the prepared Block runner's digest comparator."""
+"""Offline photo report. Use the prepared Block runner's digest comparator."""
 import argparse
 from html import escape
 import json
 from pathlib import Path
 
 from sdc_lab import offline
+import design
+from design import NAME, TITLE, number, pages
 
 HERE = Path(__file__).resolve().parent
-
-
-def number(i):
-    return f'I{i:02}' if i <= 10 else f'W{i-10:02}'
 
 
 def describe(j):
@@ -21,6 +19,8 @@ def describe(j):
         shape = f"H{j['hidden']} {j['precision']} {j['profile']}"
     else:
         shape = f"{j['attention']} {j['norm']} W{j['ffn_width']}"
+    if 'pattern' in j:
+        shape += ' ' + j['pattern']
     return f"{family} {j.get('path', 'block')} · T{j['tokens']} {shape} · seed {j['seed']}"
 
 
@@ -30,7 +30,7 @@ def load(root, role, meta):
         raise ValueError(f'{root}: wrong role or commit')
     rc = offline.read(root/'exit.json') if (root/'exit.json').is_file() else None
     result = dict(run, state='TIMEOUT' if rc == 124 else 'INCOMPLETE',
-                  cross='—', rows={}, mismatch=[], ref=None)
+                  cross='—', rows={}, mismatch=[], ref=None, first=[])
     paths = list(root.glob('*/summary.json'))
     if len(paths) != 1:
         return result
@@ -41,6 +41,8 @@ def load(root, role, meta):
     smoke = run['phase'] == 'smoke'
     if smoke != s['args']['smoke'] or s['args']['case_duration'] != meta['seconds']:
         raise ValueError(f'{root}: phase or time differs')
+    if not (d/'events.jsonl').is_file():
+        return result
     result['ref'] = d
     result['summary'] = s
     rows = result['rows']
@@ -53,6 +55,13 @@ def load(root, role, meta):
             if e['kind'] == 'END':
                 ended = e['status'] == s['status']
                 break
+            if e['kind'] == 'DETAIL':
+                for diff in e['differences']:
+                    first = diff.get('first')
+                    if first:
+                        result['first'].append([number(e['case']), e.get('case_step', '参考'),
+                            diff['key'], diff['count'], first['index'], first['expected_hex'],
+                            first['actual_hex'], first['xor']])
             if e['kind'] not in ('CASE_DONE', 'CASE_SKIPPED'):
                 continue
             i = e['case']
@@ -113,15 +122,15 @@ def render(meta, cards):
     html = ['''<!doctype html><html lang="zh-CN"><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>E013 · 增量与窗口对照</title><style>
-body{font:600 19px/1.35 system-ui,"Microsoft YaHei";margin:0;background:#172d42;color:#122f46}
+<title>'''+escape(NAME+' · '+TITLE)+'''</title><style>
+body{font:600 clamp(14px,1.16vw,19px)/1.35 system-ui,"Microsoft YaHei";margin:0;background:#172d42;color:#122f46}
 section{padding:2vw;margin:1em auto;background:#f7fafb;max-width:1650px;overflow:auto;break-after:page}
 table{width:100%;white-space:nowrap;border-collapse:collapse}th,td{text-align:center;padding:.55em .38em}
 th{color:white;background:#17425d}tr:nth-child(even){background:#e0edf2}b{color:#ad392d}
 h2{margin:0 0 .6em}small{color:#166857}a{color:#146184}td.hit{background:#ffdbcb;color:#922b19}
 </style>''']
     def page(title, head, rows, note):
-        html.append('<section><h2>E013　'+escape(title)+'</h2><small>'+
+        html.append('<section><h2>'+escape(NAME)+'　'+escape(title)+'</h2><small>'+
                     escape(f"{meta['commit']} · Block {meta['block'][:7]} · {cards[0]['phase']} · 金标 {cards[0]['label']}")+
                     '</small>'+table(head, rows)+'<p>'+escape(note)+'</p></section>')
     labels = [c['label'].removeprefix('physical-') for c in cards]
@@ -134,13 +143,16 @@ h2{margin:0 0 .6em}small{color:#166857}a{color:#146184}td.hit{background:#ffdbcb
                         round(s.get('measured_s', 0), 1), c['cross'], ' '.join(hits[:3]) or '—'])
     page('总览', '卡 自检 已测 步数 异常步 参考异常 跳过 未完成 有效秒 横向 前三命中'.split(), summary,
          '首行为金标。参考异常与测量差异单列。横向只比较完整自检通过的输入和参考摘要。— 表示无记录或未比较。')
-    windows = sorted(range(11, 31), key=lambda i: (meta['plan'][i-1]['path'], meta['plan'][i-1]['window']))
-    for indices, title in [(range(1, 11), 'I · 新增配置'), (windows[:10], 'W · 窗口对照 1/2'),
-                           (windows[10:], 'W · 窗口对照 2/2')]:
+    if hasattr(design, 'extra_pages'):
+        design.extra_pages(page, cards)
+    for indices, title in pages(meta['plan']):
         rows = []
         for i in indices:
             j = meta['plan'][i-1]
-            rows.append([number(i), j.get('path', j['model'][11:]), j['tokens'], j.get('window', '—'),
+            path = j.get('path', j['model'][11:])
+            if 'pattern' in j:
+                path += ' ' + j.get('precision', 'bf16') + ' ' + j['pattern']
+            rows.append([number(i), path, j['tokens'], j.get('window', '—'),
                          *[cell(c['rows'].get(i)) for c in cards]])
         page(title, ['编号','路径','T','窗',*labels], rows,
              '各卡单元格为异常步 / 测量步。R 表示参考仲裁。跳过和未完成不能算作通过。')
@@ -155,12 +167,16 @@ h2{margin:0 0 .6em}small{color:#166857}a{color:#146184}td.hit{background:#ffdbcb
     for k in range(0, len(details), 10):
         page('异常位置', ['卡','编号','异常步 / 步数','检查点或差异编号'], details[k:k+10],
              '检查点列表最多显示 70 字符。详细位差和首错位置保留在原始事件文件。')
+    first = [[label, *row] for label, card in zip(labels, cards) for row in card['first']]
+    for k in range(0, len(first), 10):
+        page('首错样本', '卡 编号 组内步 检查点 差异元素 首个索引 期望值 实际值 XOR'.split(), first[k:k+10],
+             '各组首次测量差异或参考 AB 差异。数值为十六进制。多检查点可属于同一步。')
     for i in (1, 11, 21):
         page('参数表', ['编号','计算配置','窗口'], [[number(n), describe(j), j.get('window', '—')]
              for n,j in enumerate(meta['plan'][i-1:i+9], i)], '不同路径的单步计算量不同。')
     return ''.join(html)+'''<script>
 for(const cell of document.querySelectorAll('td')){
- if(/^(MISMATCH|UNSTABLE_REFERENCE|R·|跳过|TIMEOUT|INCOMPLETE|RUNTIME_ERROR|[1-9][0-9,]*[/])/.test(cell.textContent))cell.className='hit';
+ if(/^(MISMATCH|UNSTABLE_REFERENCE|R·|跳过|TIMEOUT|INCOMPLETE|RUNTIME_ERROR|INPUT_MISMATCH|INCOMPATIBLE|[1-9][0-9,]*[/][0-9,]+$)/.test(cell.textContent))cell.className='hit';
 }
 const pages=[...document.querySelectorAll('section')];
 document.onkeydown=e=>{
@@ -177,7 +193,7 @@ def main():
     p.add_argument('--targets', nargs='*', type=Path, default=[])
     p.add_argument('--out', type=Path, required=True)
     args = p.parse_args()
-    meta = offline.read(HERE/'E013.json')
+    meta = offline.read(HERE/f'{NAME}.json')
     cards = [load(args.ref, 'ref', meta)]+[load(d, 'target', meta) for d in args.targets]
     if len({c['label'] for c in cards}) != len(cards):
         p.error('Duplicate card labels')

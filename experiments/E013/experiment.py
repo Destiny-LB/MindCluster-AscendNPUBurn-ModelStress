@@ -1,20 +1,16 @@
-"""E013. Run only in the standalone directory produced by prepare.py."""
+"""Run only in the standalone directory produced by prepare.py."""
 import argparse
 import json
 from pathlib import Path
 import subprocess
 import sys
 
+from design import NAME, configure
+
 HERE = Path(__file__).resolve().parent
-META = HERE / 'E013.json'
+META = HERE / f'{NAME}.json'
 SECONDS = 30
 LIMIT = {'smoke': 180, 'formal': 1080}
-# One-based positions in the pinned all-model rotation and baseline.
-INCREMENT = [(3, 31), (3, 59), (1, 52), (2, 19), (1, 49), (2, 48),
-             (3, 11), (2, 12), (3, 23), (3, 24)]
-# Each path retains one baseline shape, dtype, profile and seed. Vary window order.
-SWEEPS = [(4, (1, 8, 16, 32, 64)), (12, (64, 32, 16, 8, 1)),
-          (14, (16, 64, 8, 32, 1)), (23, (1, 32, 8, 64, 16))]
 
 
 def write(path, value):
@@ -23,39 +19,15 @@ def write(path, value):
 
 
 def build(commit, block):
-    from sdc_lab import runner
     from sdc_lab.cases import LIBRARY
     if LIBRARY.resolve() != HERE / 'cases' or META.exists():
         raise ValueError('Use a fresh, isolated export')
 
-    def plan(name):
-        return [j.describe() for j in runner.parse(['--model', 'all', '--suite', name]).plan]
-
-    baseline, rotation = plan('baseline'), plan('rotation')
-
-    def config(j):
-        return {k: v for k, v in j.items() if k not in ('round', 'slot')}
-
-    def params(j):
-        return {k: v for k, v in config(j).items() if k != 'model'}
-
-    inc = [rotation[(r-1)*60+i-1] for r, i in INCREMENT]
-    win = [dict(baseline[i-1], window=w) for i, sizes in SWEEPS for w in sizes]
-    if len(baseline) != 54 or len(rotation) != 180 or any(
-            config(j) in map(config, baseline) for j in inc):
-        raise ValueError('Unexpected source plans')
-    # Reuse rotation parsing and validation in the export only. Round 1 = I, round 2 = W.
-    for model in runner.MODELS:
-        rounds = [[params(j) for j in part if j['model'] == model] for part in (inc, win)]
-        (LIBRARY / model / 'rotation.json').write_text(
-            json.dumps(dict(model=model, suite='rotation', rounds=rounds), indent=2), encoding='utf-8')
-    jobs = plan('rotation')
-    if len(jobs) != 30 or list(map(config, jobs[:10])) != list(map(config, inc)):
-        raise ValueError('Unexpected interleaving')
+    jobs = configure()
     smoke_steps = sum(3 * j.get('window', 1) for j in jobs)
     write(META, dict(commit=commit, block=block, plan=jobs, smoke_steps=smoke_steps,
                      seconds=SECONDS, limits=LIMIT))
-    print('E013', len(jobs), 'cases, smoke steps', smoke_steps, 'formal seconds', SECONDS*len(jobs))
+    print(NAME, len(jobs), 'cases, smoke steps', smoke_steps, 'formal seconds', SECONDS*len(jobs))
 
 
 def run(args):

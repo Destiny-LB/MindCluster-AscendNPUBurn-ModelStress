@@ -16,7 +16,7 @@ def git(*args):
     return subprocess.check_output(['git', '-C', str(ROOT), *args])
 
 
-def prepare(dest):
+def prepare(dest, design=HERE):
     if subprocess.call(['git', '-C', str(ROOT), 'cat-file', '-e', BLOCK + '^{commit}']):
         raise SystemExit('Missing Block source. Run git fetch origin block-stress first.')
     data = git('archive', '--format=zip', BLOCK, 'main.py', 'sdc_lab', 'cases')
@@ -25,8 +25,11 @@ def prepare(dest):
         archive.extractall(dest)
     for name in ('experiment.py', 'report.py'):
         shutil.copyfile(HERE / name, dest / name)
+    shutil.copyfile(design / 'design.py', dest / 'design.py')
+    if (design / 'patterns.py').is_file():
+        shutil.copyfile(design / 'patterns.py', dest / 'sdc_lab/models/patterns.py')
     commit = git('rev-parse', '--short=12', 'HEAD').decode().strip()
-    if git('status', '--porcelain', '--', 'experiments/E013'):
+    if git('status', '--porcelain', '--', str(HERE), str(design)):
         commit += '-dirty'
     subprocess.run([sys.executable, '-B', 'experiment.py', 'prepare', commit, BLOCK],
                    cwd=dest, check=True)
