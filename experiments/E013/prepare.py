@@ -26,8 +26,9 @@ def prepare(dest, design=HERE):
     for name in ('experiment.py', 'report.py'):
         shutil.copyfile(HERE / name, dest / name)
     shutil.copyfile(design / 'design.py', dest / 'design.py')
-    if (design / 'patterns.py').is_file():
-        shutil.copyfile(design / 'patterns.py', dest / 'sdc_lab/models/patterns.py')
+    for module in ('patterns.py', 'replay.py'):
+        if (design / module).is_file():
+            shutil.copyfile(design / module, dest / 'sdc_lab/models' / module)
     commit = git('rev-parse', '--short=12', 'HEAD').decode().strip()
     if git('status', '--porcelain', '--', str(HERE), str(design)):
         commit += '-dirty'

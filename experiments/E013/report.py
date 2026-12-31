@@ -19,6 +19,8 @@ def describe(j):
         shape = f"H{j['hidden']} {j['precision']} {j['profile']}"
     else:
         shape = f"{j['attention']} {j['norm']} W{j['ffn_width']}"
+    if 'kv_rank' in j:
+        shape += f" Q{j['q_rank']} KV{j['kv_rank']} S{j['shared_width']}"
     if 'pattern' in j:
         shape += ' ' + j['pattern']
     return f"{family} {j.get('path', 'block')} · T{j['tokens']} {shape} · seed {j['seed']}"
@@ -73,7 +75,7 @@ def load(root, role, meta):
                     return result
                 if smoke and e['case_steps'] != 3*j.get('window', 1):
                     return result
-                if not smoke and e['elapsed_s'] < meta['seconds']:
+                if not smoke and e['elapsed_s'] < getattr(design, 'TARGET', meta['seconds']):
                     return result
             rows[i] = e
     valid = {0: 'PASS', 2: 'MISMATCH', 3: 'UNSTABLE_REFERENCE'}
@@ -150,11 +152,13 @@ h2{margin:0 0 .6em}small{color:#166857}a{color:#146184}td.hit{background:#ffdbcb
         for i in indices:
             j = meta['plan'][i-1]
             path = j.get('path', j['model'][11:])
+            if path in ('inputs', 'joint'):
+                path = j['model'].removeprefix('simplified_')
             if 'pattern' in j:
                 path += ' ' + j.get('precision', 'bf16') + ' ' + j['pattern']
             rows.append([number(i), path, j['tokens'], j.get('window', '—'),
                          *[cell(c['rows'].get(i)) for c in cards]])
-        page(title, ['编号','路径','T','窗',*labels], rows,
+        page(title, ['编号','路径','T',getattr(design, 'COLUMN', '窗'),*labels], rows,
              '各卡单元格为异常步 / 测量步。R 表示参考仲裁。跳过和未完成不能算作通过。')
     details = []
     for label, c in zip(labels, cards):
