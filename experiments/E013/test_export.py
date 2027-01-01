@@ -10,6 +10,55 @@ from prepare import prepare
 
 
 class ExportTests(unittest.TestCase):
+    def test_targets_only_and_later_reference(self):
+        with tempfile.TemporaryDirectory() as root:
+            dest = Path(root)/'export'
+            prepare(dest)
+            meta = json.loads((dest/'E013.json').read_bytes())
+
+            def fixture(label, role='target', phase='formal', rc=124):
+                run = dest/label
+                run.mkdir()
+                (run/'run.json').write_text(json.dumps(dict(commit=meta['commit'], label=label,
+                                                           role=role, phase=phase)), encoding='utf-8')
+                if rc is not None:
+                    (run/'exit.json').write_text(str(rc), encoding='utf-8')
+
+            def report(out, *flags, ok=True):
+                r = subprocess.run([sys.executable, '-B', 'report.py', *flags, '--out', out],
+                                   cwd=dest, capture_output=True)
+                self.assertEqual(r.returncode == 0, ok, r.stderr)
+                self.assertEqual((dest/out).exists(), ok)
+                if ok:
+                    return ((dest/out/'report.html').read_text(encoding='utf-8'),
+                            json.loads((dest/out/'compare.json').read_bytes()))
+
+            fixture('first')
+            fixture('second', rc=None)
+            fixture('smoke', phase='smoke')
+            fixture('gold', role='ref')
+            html, checks = report('solo', '--targets', 'first')
+            self.assertEqual(len(checks), 1)
+            self.assertIn('TIMEOUT', html)
+            self.assertIn('无金标', html)
+            html, checks = report('many', '--targets', 'first', 'second')
+            self.assertEqual([c['target_label'] for c in checks], ['first', 'second'])
+            self.assertEqual([c['self_status'] for c in checks], ['TIMEOUT', 'INCOMPLETE'])
+            self.assertTrue(all(c['status'] == 'NOT_RUN' and c['reason'] == 'NO_REFERENCE'
+                                and c['compared_cases'] == 0 for c in checks))
+            self.assertEqual(html.count('横向比较未执行'), html.count('<section>'))
+            self.assertEqual(html.count('<td>未执行</td>'), 2)
+            self.assertNotIn('首行为金标', html)
+            self.assertNotIn('>PASS<', html)
+            for bad in [(), ('--targets',), ('--targets', 'first', 'first'),
+                        ('--targets', 'first', 'smoke'), ('--targets', 'gold'), ('--ref', 'first')]:
+                report('invalid', *bad, ok=False)
+            html, checks = report('later', '--ref', 'gold', '--targets', 'first', 'second')
+            self.assertIn('金标 gold', html)
+            self.assertIn('INCONCLUSIVE', html)
+            self.assertNotIn('无金标', html)
+            self.assertEqual(len(checks), 2)
+
     def test_budget_windows_and_timeout(self):
         with tempfile.TemporaryDirectory() as root:
             dest = Path(root)/'export'

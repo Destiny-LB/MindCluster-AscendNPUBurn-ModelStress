@@ -91,11 +91,13 @@ def load(root, role, meta):
     return result
 
 
-def compare(cards):
-    ref = cards[0]
-    for card in cards[1:]:
-        if ref['phase'] != card['phase'] or ref['label'] == card['label']:
-            raise ValueError('Mixed phases or reference used as target')
+def compare(ref, targets):
+    for card in targets:
+        if ref is None:
+            card['cross'] = '未执行'
+            card['comparison'] = dict(status='NOT_RUN', reason='NO_REFERENCE', compared_cases=0,
+                                      target_label=card['label'], self_status=card['state'])
+            continue
         if ref['state'] != 'PASS' or card['state'] != 'PASS':
             card['cross'] = 'INCONCLUSIVE'
             continue
@@ -121,6 +123,8 @@ def table(head, data):
 
 
 def render(meta, cards):
+    has_ref = cards[0]['role'] == 'ref'
+    reference = f"金标 {cards[0]['label']}" if has_ref else '无金标 · 仅自检 · 横向比较未执行'
     html = ['''<!doctype html><html lang="zh-CN"><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
@@ -133,7 +137,7 @@ h2{margin:0 0 .6em}small{color:#166857}a{color:#146184}td.hit{background:#ffdbcb
 </style>''']
     def page(title, head, rows, note):
         html.append('<section><h2>'+escape(NAME)+'　'+escape(title)+'</h2><small>'+
-                    escape(f"{meta['commit']} · Block {meta['block'][:7]} · {cards[0]['phase']} · 金标 {cards[0]['label']}")+
+                    escape(f"{meta['commit']} · Block {meta['block'][:7]} · {cards[0]['phase']} · {reference}")+
                     '</small>'+table(head, rows)+'<p>'+escape(note)+'</p></section>')
     labels = [c['label'].removeprefix('physical-') for c in cards]
     summary = []
@@ -144,7 +148,8 @@ h2{margin:0 0 .6em}small{color:#166857}a{color:#146184}td.hit{background:#ffdbcb
         summary.append([label, c['state'], *values, len(meta['plan'])-len(c['rows']),
                         round(s.get('measured_s', 0), 1), c['cross'], ' '.join(hits[:3]) or '—'])
     page('总览', '卡 自检 已测 步数 异常步 参考异常 跳过 未完成 有效秒 横向 前三命中'.split(), summary,
-         '首行为金标。参考异常与测量差异单列。横向只比较完整自检通过的输入和参考摘要。— 表示无记录或未比较。')
+         '首行为金标。参考异常与测量差异单列。横向只比较完整自检通过的输入和参考摘要。— 表示无记录或未比较。'
+         if has_ref else '全部为目标卡。参考异常指卡内参考计算异常。自检 PASS 仅表示测量期间未观察到差异，无法排除稳定重复的错误。')
     if hasattr(design, 'extra_pages'):
         design.extra_pages(page, cards)
     for indices, title in pages(meta['plan']):
@@ -193,18 +198,26 @@ document.onkeydown=e=>{
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--ref', type=Path, required=True)
-    p.add_argument('--targets', nargs='*', type=Path, default=[])
+    p.add_argument('--ref', type=Path, help='Known-good reference run. Omit for self-check reports only.')
+    p.add_argument('--targets', nargs='+', type=Path, default=[], help='One or more target runs')
     p.add_argument('--out', type=Path, required=True)
     args = p.parse_args()
     meta = offline.read(HERE/f'{NAME}.json')
-    cards = [load(args.ref, 'ref', meta)]+[load(d, 'target', meta) for d in args.targets]
+    if args.ref is None and not args.targets:
+        p.error('Provide --targets or --ref')
+    ref = load(args.ref, 'ref', meta) if args.ref is not None else None
+    targets = [load(d, 'target', meta) for d in args.targets]
+    cards = ([ref] if ref is not None else []) + targets
     if len({c['label'] for c in cards}) != len(cards):
         p.error('Duplicate card labels')
-    compare(cards)
+    if len({c['phase'] for c in cards}) != 1:
+        p.error('Mixed phases')
+    compare(ref, targets)
     args.out.mkdir(parents=True)
     (args.out/'report.html').write_text(render(meta,cards), encoding='utf-8')
-    (args.out/'compare.json').write_text(json.dumps([c.get('comparison') for c in cards[1:]],indent=2), encoding='utf-8')
+    (args.out/'compare.json').write_text(json.dumps([c.get('comparison') for c in targets], indent=2), encoding='utf-8')
+    if ref is None:
+        print('No reference: self-check only, cross-card comparison NOT_RUN')
     for c in cards:
         print(c['label'], c['state'], c['cross'])
 
