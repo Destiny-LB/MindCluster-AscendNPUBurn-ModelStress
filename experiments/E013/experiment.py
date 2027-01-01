@@ -41,7 +41,7 @@ def run(args):
     if args.phase == 'smoke':
         flags.append('--smoke')
     jobs = [j.describe() for j in runner.parse(flags).plan]
-    if jobs != meta['plan'] or len(jobs) != 30 or SECONDS != meta['seconds']:
+    if jobs != meta['plan'] or len(jobs) != getattr(design, 'CASE_COUNT', 30) or SECONDS != meta['seconds']:
         raise ValueError('Unexpected plan')
     args.output.mkdir(parents=True)
     write(args.output / 'run.json', dict(commit=meta['commit'], role=args.role, phase=args.phase,

@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from design import LIMIT, MODES, ORDER, pages
+from design import LIMIT, MODES, ORDER, PANELS, matched_groups, pages
 from prepare import prepare
 
 
@@ -17,18 +17,27 @@ class ExportTests(unittest.TestCase):
             prepare(dest)
             meta = json.loads((dest/'E016.json').read_bytes())
             plan = meta['plan']
-            self.assertEqual(len(plan), len(set(ORDER)))
-            self.assertEqual(meta['smoke_steps'], 561)
-            self.assertEqual(len(plan)*meta['seconds'], 900)
-            self.assertLess(sum(LIMIT.values()), 3600)
-            for indices, family in pages(plan)[:3]:
-                rows = [plan[i-1] for i in indices]
+            self.assertEqual(len(plan), 120)
+            self.assertEqual(len(set(ORDER)), 120)
+            self.assertEqual(meta['smoke_steps'], 2244)
+            self.assertEqual(meta['seconds'], 30)
+            self.assertEqual(len(plan)*meta['seconds'], 3600)
+            self.assertGreater(LIMIT['formal'], 3600)
+            self.assertEqual(meta['limits'], LIMIT)
+            self.assertEqual(sorted(i for indices, _ in pages(plan) for i in indices), list(range(1, 121)))
+            self.assertEqual(len({tuple(sorted((k, v) for k, v in j.items() if k not in ('slot', 'round')))
+                                  for j in plan}), 120)
+            self.assertEqual(set(PANELS), {(t, seed) for t in (2048, 4096) for seed in (2123, 2124)})
+            self.assertEqual(len(list(matched_groups())), 12)
+            for i, (indices, _) in enumerate(matched_groups()):
+                rows = [plan[n-1] for n in indices]
                 self.assertEqual([j['mode'] for j in rows], list(MODES))
-                self.assertEqual({j['model'] for j in rows}, {'simplified_'+family})
+                self.assertEqual({(j['tokens'], j['seed']) for j in rows}, {PANELS[i//3]})
+                self.assertEqual(rows[0]['model'], 'simplified_'+('dense', 'qwen', 'ds')[i%3])
                 self.assertEqual(len({tuple(sorted((k, v) for k, v in j.items()
                                                    if k not in ('slot', 'round', 'mode')))
                                       for j in rows}), 1)
-            self.assertEqual([plan[i]['path'] for i in (9, 19, 29)], ['ffn', 'mla', 'ffn'])
+            self.assertEqual([j['path'] for j in plan[9::10]], ['ffn', 'mla', 'ffn']*4)
             subprocess.run([sys.executable, '-B', '-c', CPU_CHECK], cwd=dest, check=True)
 
 
@@ -111,16 +120,18 @@ card = dict(label='physical-0', role='target', phase='formal', state='MISMATCH',
             rows={4:e})
 assert not design.audit(card)
 e.update(weight_slots=4, sweeps=0)
-assert 'D-W2' in design.audit(card)
+assert 'D1-W2' in design.audit(card)
 card['phase']='smoke'
 assert not design.audit(card)
 report.compare(None, [card])
 html = report.render(meta, [card])
 front = html.split('<details>')[0]
 assert html.count('<section>') == html.count('横向比较未执行')
-assert front.count('<table>')==1 and 'D-W2×1' in front and 'MISMATCH' in front
+assert front.count('<table>')==1 and 'D1-W2×1' in front and 'MISMATCH' in front
 assert '完整参数表' not in front and '首错样本' not in front and '<details open' not in html
-assert '异常位置' in html and 'P03' in html and '工作集' in html
+assert '异常位置' in html and 'P12' in html and '工作集' in html
+params = html.split('<summary>完整参数表</summary>')[1]
+assert all(params.count('<td>'+tag+'</td>')==1 for tag in design.ORDER)
 assert card['comparison']['status']=='NOT_RUN'
 """
 

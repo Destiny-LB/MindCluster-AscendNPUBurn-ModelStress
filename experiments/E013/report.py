@@ -219,7 +219,7 @@ td.ok{color:#166857}small{color:#166857}a{color:#146184}td.hit{background:#ffdbc
         design.extra_pages(page, cards)
         html.append('</details>')
     fold('完整参数表')
-    for i in (1, 11, 21):
+    for i in range(1, total+1, 10):
         page('参数表', ['编号','计算配置','窗口'], [[number(n), describe(j), j.get('window', '—')]
              for n,j in enumerate(meta['plan'][i-1:i+9], i)], '不同路径的单步计算量不同。')
     return ''.join(html)+'''</details><script>

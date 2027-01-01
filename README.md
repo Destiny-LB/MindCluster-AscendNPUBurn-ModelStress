@@ -10,7 +10,7 @@
 
 | 任务单 | 要验证的问题 | 执行入口 | 离线分析 |
 |---|---|---|---|
-| [E016](experiments/E016/AGENTS.md) | Dense、Qwen、DS 同值工作集轮换，27 组完整 Block 和 3 组连续计算对照。每卡有效测量约 15 分钟 | 独立导出目录内的 `experiment.py` | `report.py`，单页总览，明细折叠 |
+| [E016](experiments/E016/AGENTS.md) | Dense、Qwen、DS 同值工作集轮换，108 组完整 Block 和 12 组连续计算对照。每卡 120 组 × 30 秒，有效测量 60 分钟 | 独立导出目录内的 `experiment.py` | `report.py`，单页总览，明细折叠 |
 | [E015](experiments/E015/AGENTS.md) | 9 套完整 Block 分别固定数据、换输入与梯度、联合换权重，另有 3 组连续计算对照。每卡有效测量约 15 分钟 | 独立导出目录内的 `experiment.py` | `report.py`，三路对照和逐套命中 |
 | [E014](experiments/E014/AGENTS.md) | 连续计算精度与输入分布对照，7 组原配置和 23 组新增配置，每卡有效测量 15 分钟 | 独立导出目录内的 `experiment.py` | `report.py`，多卡分组及首错报告 |
 | [E013](experiments/E013/AGENTS.md) | 950 增量筛查及四路径窗口扫描，每卡有效测量 15 分钟 | 独立导出目录内的 `experiment.py` | `report.py`，多卡拍照报告 |
