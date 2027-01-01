@@ -47,7 +47,9 @@ class ExportTests(unittest.TestCase):
             self.assertTrue(all(c['status'] == 'NOT_RUN' and c['reason'] == 'NO_REFERENCE'
                                 and c['compared_cases'] == 0 for c in checks))
             self.assertEqual(html.count('横向比较未执行'), html.count('<section>'))
-            self.assertEqual(html.count('<td>未执行</td>'), 2)
+            self.assertNotIn('<th>横向</th>', html)
+            self.assertIn('<th>有效秒</th>', html)
+            self.assertEqual(html.split('<details>')[0].count('<table>'), 1)
             self.assertNotIn('首行为金标', html)
             self.assertNotIn('>PASS<', html)
             for bad in [(), ('--targets',), ('--targets', 'first', 'first'),
@@ -55,6 +57,7 @@ class ExportTests(unittest.TestCase):
                 report('invalid', *bad, ok=False)
             html, checks = report('later', '--ref', 'gold', '--targets', 'first', 'second')
             self.assertIn('金标 gold', html)
+            self.assertIn('<th>横向</th>', html)
             self.assertIn('INCONCLUSIVE', html)
             self.assertNotIn('无金标', html)
             self.assertEqual(len(checks), 2)

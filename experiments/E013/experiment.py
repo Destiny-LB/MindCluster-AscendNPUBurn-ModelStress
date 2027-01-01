@@ -5,12 +5,13 @@ from pathlib import Path
 import subprocess
 import sys
 
+import design
 from design import NAME, configure
 
 HERE = Path(__file__).resolve().parent
 META = HERE / f'{NAME}.json'
 SECONDS = 30
-LIMIT = {'smoke': 180, 'formal': 1080}
+LIMIT = getattr(design, 'LIMIT', {'smoke': 180, 'formal': 1080})
 
 
 def write(path, value):

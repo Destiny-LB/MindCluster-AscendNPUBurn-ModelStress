@@ -238,14 +238,13 @@ def pages(result):
     summary = []
     for key, rows in groups.items():
         n, errors, refs, skipped = totals(rows)
-        summary.append([key, len(rows)-skipped, f'{n:,}', f'{errors:,}', f'{errors/n:.3%}' if n else DASH,
-                        refs, skipped])
+        summary.append([key, len(rows)-skipped, f'{n:,}', f'{errors:,}', refs, skipped])
     title = '测量总览'
     if result.checks or any(r['errors'] or r['ref'] for r in result.rows):
         title += ' · 发现自检异常'
     else:
         title += ' · 本窗口自检未见异常'
-    yield title, ['路径 / 组','已测组次','实测步','异常步','步异常率','参考异常','跳过'], summary
+    yield title, ['路径 / 组','已测组次','实测步','异常步','参考异常','跳过'], summary
     by_config = defaultdict(list)
     for r in result.rows:
         by_config[r['path'], r['config']].append(r)
@@ -312,8 +311,9 @@ def render(result, commit, phase, role):
     options = ''.join(f'<option value="p{i}">{i}　{html(name)}</option>' for i, name in sections)
     body = []
     for i, block in enumerate(blocks, 1):
+        overview = f'<aside>{cards}</aside>' if i == 1 else ''
         body.append(f'<section id="p{i}"><header>{html(heading)}<strong>{i} / {len(blocks)}</strong></header>'
-                    f'<aside>{cards}</aside><main>{block}</main>'
+                    f'{overview}<main>{block}</main>'
                     f'<footer><span>fault-lab　{html(commit)}</span>仅描述本次测量窗口'
                     f'<nav><select aria-label="跳转章节"><option value="">跳转章节</option>{options}</select><a href="#p{max(1,i-1)}">← 上页</a>'
                     f'<a href="#p{min(len(blocks),i+1)}">下页 →</a></nav></footer></section>')
